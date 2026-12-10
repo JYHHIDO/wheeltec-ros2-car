@@ -1,0 +1,6 @@
+# 语音模块使用 CH343 USB 串口，序列号固定为 0004。
+# 其他 CH343 设备（底盘 0002、雷达 0001 等）VID/PID 相同，不能按 VID/PID 泛匹配。
+KERNEL=="ttyCH343USB*", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="55d4", ATTRS{serial}=="0004", MODE:="0777", GROUP:="dialout", SYMLINK+="wheeltec_mic"
+KERNEL=="ttyACM*", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="55d4", ATTRS{serial}=="0004", MODE:="0777", GROUP:="dialout", SYMLINK+="wheeltec_mic"
+KERNEL=="ttyACM*", ATTRS{idVendor}=="2208", ATTRS{idProduct}=="0001", MODE:="0777", GROUP:="dialout", SYMLINK+="wheeltec_mic_virtual"
+KERNEL=="ttyCH343USB*", ATTRS{idVendor}=="2208", ATTRS{idProduct}=="0001", MODE:="0777", GROUP:="dialout", SYMLINK+="wheeltec_mic_virtual"

@@ -1,0 +1,5 @@
+
+tongyi_base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1"  # 阿里云示例
+tongyi_app_id : 'YOUR_TONGYI_APP_ID'                                  # 填写自己的 app_id
+tongyi_api_key: "YOUR_DASHSCOPE_API_KEY"
+multimodel : "qwen3-vl-plus"

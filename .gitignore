@@ -1,0 +1,43 @@
+# ROS 2 build artifacts
+wheeltec_ros2/build/
+wheeltec_ros2/install/
+wheeltec_ros2/log/
+build/
+install/
+log/
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+
+# Kernel driver build artifacts
+drivers/ch343ser_linux-main/driver/*.o
+drivers/ch343ser_linux-main/driver/*.ko
+drivers/ch343ser_linux-main/driver/*.mod*
+drivers/ch343ser_linux-main/driver/.*.cmd
+drivers/ch343ser_linux-main/driver/Module.symvers
+drivers/ch343ser_linux-main/driver/modules.order
+drivers/ch343ser_linux-main/driver/.tmp_versions/
+
+# Crash dumps, backups, logs, runtime caches
+core
+core.*
+*.bak
+*.bak_*
+*.pre_*
+*.log
+*.pcm
+*.bag
+*.tar.gz
+*.zip
+AP_start.log
+AIUI/msc/*
+
+# Editor & OS files
+.vscode/
+.idea/
+.DS_Store
+*~
+*.swp

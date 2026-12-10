@@ -1,0 +1,2 @@
+KERNEL=="ttyACM*", ATTRS{idVendor}=="2208", ATTRS{idProduct}=="0004",MODE:="0777", GROUP:="dialout", SYMLINK+="wheeltec_mic_virtual"
+KERNEL=="ttyCH343USB*", ATTRS{idVendor}=="2208", ATTRS{idProduct}=="0004",MODE:="0777", GROUP:="dialout", SYMLINK+="wheeltec_mic_virtual"

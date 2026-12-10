@@ -1,0 +1,13 @@
+[Unit]
+Description=IP Serial Sender
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/home/wheeltec/ip_serial_sender
+User=wheeltec
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

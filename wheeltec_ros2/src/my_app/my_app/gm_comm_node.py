@@ -28,7 +28,8 @@
 #                         map_θ = -car_θ
 #      控制台 -> 智能车:  car_x = map_x - offset_x;  car_y = offset_y - map_y
 #                         car_θ = -map_θ
-#    当前仅保留一个任务点：石桥村；返航点为 P 点。
+#    任务点 (青山村/石桥村/返航点) 配置见下方 POINT_* 常量 (车体坐标系);
+#    对应 2.5m x 2.5m 大图，例如青山村 (1.63, 1.0) 在控制台地图上为 (1.83, 0.25)。
 #    旧的串口偏移方案 (接收 x-0.15 / -y+0.2, 发送 +20cm/+15cm) 为废案, 已全部去除。
 # ============================================================================
 import math
@@ -73,21 +74,25 @@ def declare_float_param(node, name, default):
 
 # ========== 任务点配置 (智能车坐标系, 米) ==========
 # 说明: 此处坐标为智能车自身坐标系 (HOME=(0,0), AMCL 启动原点), 与
-#       GOTO_COORD 经 to_car_coord() 换算后的目标点同系; 与原串口版一致。
-#       换算到控制台地图坐标系 (X 平移 + Y 轴取反):
-#         P 点     (0.0, 0.0)  -> 控制台 (0.20, 0.20)
-#         石桥村   (0.95, -1.70) -> 控制台 (1.15, 1.90)
-POINT_HOME     = (0.0, 0.0)      # AMCL/Nav2 起点（控制台转换后为 0.20,0.20）
-POINT_SHIQIAO  = (1.65, -0.95)  # 控制台 (1.85,1.15) 对应的 Nav2 目标
+#       GOTO_COORD 经 to_car_coord() 换算后的目标点同系; 对应 2.5m x 2.5m 大图。
+#       换算到控制台地图坐标系 (X 平移 + Y 轴取反, offset=(0.20, 1.25)):
+#         返航点   (0.0, 0.0)   -> 控制台 (0.20, 1.25)
+#         青山村   (1.63, 1.0)  -> 控制台 (1.83, 0.25)
+#         石桥村   (1.63, -1.0) -> 控制台 (1.83, 2.25)
+POINT_HOME     = (0.0, 0.0)      # 返航点（AMCL/Nav2 起点，控制台转换后为 0.20, 1.25）
+POINT_QINGSHAN = (1.63, 1.0)     # 青山村（控制台 1.83, 0.25 对应的 Nav2 目标）
+POINT_SHIQIAO  = (1.63, -1.0)    # 石桥村（控制台 1.83, 2.25 对应的 Nav2 目标）
 
 POINT_RADIUS = 0.08              # 任务点判定半径（米，8cm）
 
-# 倒车入库：先到目标/返航点正前方 offset 处的提前点，再直线倒车进入中心。
-# 要求：先到目标前 0.30 m 的预瞄点，再直线倒车进入目标中心。
+# 倒车入库参数（仅在 enable_reverse_parking:=true 时启用）：
+# 先到目标/返航点正前方 offset 处的提前点，再直线倒车进入中心。
 REVERSE_PRE_OFFSET = 0.30
 SHIQIAO_REVERSE_PRE_OFFSET = 0.20
+QINGSHAN_REVERSE_PRE_OFFSET = 0.20
 REVERSE_TRIGGER_RADIUS = 0.15
 SHIQIAO_APPROACH_YAW = math.pi / 2.0
+QINGSHAN_APPROACH_YAW = -math.pi / 2.0
 
 # ========== 异常上报 (状态如实汇报, 不介入底层控制) ==========
 HEALTH_CHECK_PERIOD = 1.0        # 定位健康检查周期 (秒)
@@ -109,7 +114,7 @@ class GmCommNode(Node):
         self.retry_timer = None
         self.nav_retry_count = 0
         self.active_goal_pose = None
-        self.current_task_name = None   # 当前任务点名称(石桥村/None)
+        self.current_task_name = None   # 当前任务点名称(青山村/石桥村/None)
         self.nav_goal = None            # 本次语义导航目标(x,y)，用于到达记录
         self.nav_completed = False      # 导航成功完成标志（到达才记录位姿）
         # 石桥村倒车入库状态
@@ -157,6 +162,8 @@ class GmCommNode(Node):
         # 导航任务失败后的自动重试次数与等待时间；手动停机不会触发任何拉起。
         self.declare_parameter('nav_max_retries', 2)
         self.declare_parameter('nav_retry_delay_sec', 2.0)
+        # 倒车入库开关(大图默认关闭，需要时传 enable_reverse_parking:=true 开启)
+        self.declare_parameter('enable_reverse_parking', False)
 
         # ---- 参数: 地图与坐标映射 ----
         # 坐标规范: 智能车 HOME 点默认为自身坐标系原点 (0,0), 其在控制台地图
@@ -190,12 +197,14 @@ class GmCommNode(Node):
         self.remote_gate = bool(self.get_parameter('remote_gate').value)
         self.nav_max_retries = int(self.get_parameter('nav_max_retries').value)
         self.nav_retry_delay_sec = float(self.get_parameter('nav_retry_delay_sec').value)
+        self.enable_reverse_parking = bool(
+            self.get_parameter('enable_reverse_parking').value)
         self._remote_enabled = not self.remote_gate   # 门控关闭时视为已放行(旧行为)
         # 浮点参数: 未传入用默认值, 传入时用传入值 (整数/浮点写法均可)
         self.map_width = declare_float_param(self, 'map_width', 2.5)         # 地图宽 (米)
-        self.map_height = declare_float_param(self, 'map_height', 1.4)       # 地图高 (米)
+        self.map_height = declare_float_param(self, 'map_height', 2.5)       # 地图高 (米)
         self.map_offset_x = declare_float_param(self, 'map_offset_x', 0.20)  # 初始偏移 X (米)
-        self.map_offset_y = declare_float_param(self, 'map_offset_y', 0.20)  # 初始偏移 Y (米)
+        self.map_offset_y = declare_float_param(self, 'map_offset_y', 1.25)  # 初始偏移 Y (米)
         self.enable_continuous_report = self.get_parameter('enable_continuous_report').value
         self.position_report_hz = declare_float_param(self, 'position_report_hz', 5.0)  # 上报频率
         self.voice_port = self.get_parameter('voice_port').value
@@ -251,8 +260,11 @@ class GmCommNode(Node):
             self.get_logger().info(f"语音串口状态: {self.voice_serial.is_open}")
 
         self.send_voice_command(0x00, 0x01)  # 发送语音指令1
-        self.get_logger().info("GM 通信节点已启动 (设备ID=0x%02X, 端口=%d)" %
-                               (self.device_id, self.gm_port))
+        self.get_logger().info(
+            "GM 通信节点已启动 (设备ID=0x%02X, 端口=%d, 地图=%.2fx%.2fm, 偏移=(%.2f,%.2f), 倒车入库=%s)"
+            % (self.device_id, self.gm_port, self.map_width, self.map_height,
+               self.map_offset_x, self.map_offset_y,
+               "开" if self.enable_reverse_parking else "关"))
 
     # ------------------------------------------------------------------ #
     #  GM 协议链路
@@ -410,7 +422,9 @@ class GmCommNode(Node):
             self.get_logger().warning("当前已有导航任务进行中，取消前一个任务")
             self.cancel_navigation()
         name = self.point_name(target_x, target_y)
-        if name == '石桥村':
+        if name == '青山村':
+            self.send_voice_command(0x00, 0x07)  # 语音：出发去青山村
+        elif name == '石桥村':
             self.send_voice_command(0x00, 0x08)  # 语音：出发去石桥村
         self.get_logger().info(
             f"小车执行导航到目标点 ({target_x:.2f}, {target_y:.2f}) 任务点={name}")
@@ -445,8 +459,8 @@ class GmCommNode(Node):
     #  任务点判定与位姿查询
     # ------------------------------------------------------------------ #
     def point_name(self, x, y):
-        """返回石桥村任务点名称，不在范围内返回 None"""
-        for name, (cx, cy) in (('石桥村', POINT_SHIQIAO),):
+        """返回任务点名称(青山村/石桥村)，不在任务点范围内返回 None"""
+        for name, (cx, cy) in (('青山村', POINT_QINGSHAN), ('石桥村', POINT_SHIQIAO)):
             if abs(x - cx) <= POINT_RADIUS and abs(y - cy) <= POINT_RADIUS:
                 return name
         return None
@@ -743,27 +757,41 @@ class GmCommNode(Node):
         goal_pose.pose.position.y = y
 
         if abs(x - POINT_HOME[0]) < 1e-6 and abs(y - POINT_HOME[1]) < 1e-6:
-            # 返航点同样倒车入库：先到 P 点前方 0.30 m，再倒车回 P。
-            yaw = 0.0
-            self.reverse_goal = (x, y)
-            self.reverse_approach_yaw = yaw
-            goal_pose.pose.position.x = x + REVERSE_PRE_OFFSET * math.cos(yaw)
-            goal_pose.pose.position.y = y + REVERSE_PRE_OFFSET * math.sin(yaw)
-            self.reverse_pre_goal = (goal_pose.pose.position.x, goal_pose.pose.position.y)
-            self.get_logger().info(
-                f"返航：先去提前点 ({goal_pose.pose.position.x:.2f}, "
-                f"{goal_pose.pose.position.y:.2f})，再倒车 0.30 m 回起点")
+            yaw = 0.0   # 返航点，默认朝 +x
+            if self.enable_reverse_parking:
+                # 返航点倒车入库：先到 P 点前方 0.30 m，再倒车回 P。
+                self.reverse_goal = (x, y)
+                self.reverse_approach_yaw = yaw
+                goal_pose.pose.position.x = x + REVERSE_PRE_OFFSET * math.cos(yaw)
+                goal_pose.pose.position.y = y + REVERSE_PRE_OFFSET * math.sin(yaw)
+                self.reverse_pre_goal = (goal_pose.pose.position.x, goal_pose.pose.position.y)
+                self.get_logger().info(
+                    f"返航：先去提前点 ({goal_pose.pose.position.x:.2f}, "
+                    f"{goal_pose.pose.position.y:.2f})，再倒车 0.30 m 回起点")
         elif self.current_task_name == '石桥村':
-            # 石桥村倒车入库：先到中心点前方 0.20 m 的预瞄点，再倒车进中心。
+            # 石桥村固定朝向：车头朝 +y（即朝青山村方向）
             yaw = SHIQIAO_APPROACH_YAW
-            self.reverse_goal = (x, y)
-            self.reverse_approach_yaw = yaw
-            goal_pose.pose.position.x = x + SHIQIAO_REVERSE_PRE_OFFSET * math.cos(yaw)
-            goal_pose.pose.position.y = y + SHIQIAO_REVERSE_PRE_OFFSET * math.sin(yaw)
-            self.reverse_pre_goal = (goal_pose.pose.position.x, goal_pose.pose.position.y)
-            self.get_logger().info(
-                f"石桥村：先去提前点 ({goal_pose.pose.position.x:.2f}, "
-                f"{goal_pose.pose.position.y:.2f})，再倒车 0.20 m 进中心点")
+            if self.enable_reverse_parking:
+                self.reverse_goal = (x, y)
+                self.reverse_approach_yaw = yaw
+                goal_pose.pose.position.x = x + SHIQIAO_REVERSE_PRE_OFFSET * math.cos(yaw)
+                goal_pose.pose.position.y = y + SHIQIAO_REVERSE_PRE_OFFSET * math.sin(yaw)
+                self.reverse_pre_goal = (goal_pose.pose.position.x, goal_pose.pose.position.y)
+                self.get_logger().info(
+                    f"石桥村：先去提前点 ({goal_pose.pose.position.x:.2f}, "
+                    f"{goal_pose.pose.position.y:.2f})，再倒车 0.20 m 进中心点")
+        elif self.current_task_name == '青山村':
+            # 青山村固定朝向：车头朝 -y（即朝石桥村方向）
+            yaw = QINGSHAN_APPROACH_YAW
+            if self.enable_reverse_parking:
+                self.reverse_goal = (x, y)
+                self.reverse_approach_yaw = yaw
+                goal_pose.pose.position.x = x + QINGSHAN_REVERSE_PRE_OFFSET * math.cos(yaw)
+                goal_pose.pose.position.y = y + QINGSHAN_REVERSE_PRE_OFFSET * math.sin(yaw)
+                self.reverse_pre_goal = (goal_pose.pose.position.x, goal_pose.pose.position.y)
+                self.get_logger().info(
+                    f"青山村：先去提前点 ({goal_pose.pose.position.x:.2f}, "
+                    f"{goal_pose.pose.position.y:.2f})，再倒车 0.20 m 进中心点")
         else:
             # 自定义点：车头朝向目标点的方向
             pose = self.get_current_pose()
@@ -921,7 +949,10 @@ class GmCommNode(Node):
         if nav_ok:
             self.nav_completed = True
             # 按出发时判定的任务点名称播报 (判定半径 8cm, 用目标点名称更可靠)
-            if self.current_task_name == '石桥村':
+            if self.current_task_name == '青山村':
+                self.send_voice_command(0x00, 0x05)  # 语音播报：青山村
+                self.get_logger().info("语音播报：青山村")
+            elif self.current_task_name == '石桥村':
                 self.send_voice_command(0x00, 0x06)  # 语音播报：石桥村
                 self.get_logger().info("语音播报：石桥村")
             else:
@@ -957,8 +988,12 @@ class GmCommNode(Node):
             distance = math.hypot(self.reverse_goal[0] - map_pose[0],
                                   self.reverse_goal[1] - map_pose[1])
         else:
-            distance = (SHIQIAO_REVERSE_PRE_OFFSET if self.current_task_name == '石桥村'
-                        else REVERSE_PRE_OFFSET)
+            if self.current_task_name == '石桥村':
+                distance = SHIQIAO_REVERSE_PRE_OFFSET
+            elif self.current_task_name == '青山村':
+                distance = QINGSHAN_REVERSE_PRE_OFFSET
+            else:
+                distance = REVERSE_PRE_OFFSET
         if self.current_task_name == '石桥村':
             distance += 0.05
         elif self.reverse_goal == POINT_HOME:
@@ -1044,7 +1079,9 @@ class GmCommNode(Node):
         if remaining <= 0.025 or self.reverse_elapsed >= 10.0:
             self._stop_reverse()
             self.nav_completed = True
-            if self.current_task_name == '石桥村':
+            if self.current_task_name == '青山村':
+                self.send_voice_command(0x00, 0x05)
+            elif self.current_task_name == '石桥村':
                 self.send_voice_command(0x00, 0x06)
             self.get_logger().info(
                 f"odom直线倒车完成，目标距离={self.reverse_target_distance:.3f}m "

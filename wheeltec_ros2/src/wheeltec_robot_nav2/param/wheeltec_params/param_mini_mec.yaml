@@ -110,8 +110,8 @@ controller_server:
     general_goal_checker: #目标检查器
       stateful: True
       plugin: "nav2_controller::SimpleGoalChecker"
-      xy_goal_tolerance: 0.08    #0.25  #xy 目标容差
-      yaw_goal_tolerance: 0.12    #5deg #yaw目标容差
+      xy_goal_tolerance: 0.12    #0.08->0.12 进框后干脆收敛，避免贴立柱死磕
+      yaw_goal_tolerance: 0.20    #0.12->0.20(~11.5deg) 放宽末端航向容差，减少死角微调
     # DWB parameters
     FollowPath: 
       plugin: "nav2_rotation_shim_controller::RotationShimController" #旋转控制器
@@ -125,7 +125,7 @@ controller_server:
     
       time_steps: 24    #候选轨迹中的时间步长（点）数（缩短前瞻并降低树莓派算力负担）
       model_dt: 0.1    #每个时间步长的时间步长的长度dt（以秒为单位）是预测范围
-      batch_size: 800   #降低采样数以稳定 10Hz 控制循环，减少掉频
+      batch_size: 600   #降低采样数以稳定 10Hz 控制循环，减少掉频
       vx_std: 0.15      #Vx 的抽样标准差
       vy_std: 0.08      #Vy 的抽样标准差（Omni 麦轮全向横移）
       wz_std: 0.25      #Wz（角速度）的抽样标准差
@@ -176,7 +176,7 @@ controller_server:
         consider_footprint: true #是否使用点成本（如果机器人是圆形的或者计算能力低）或计算 SE2 足迹成本
         collision_cost: 10000.0 #应用于轨迹中真实碰撞的成本。
         collision_margin_distance: 0.03 #窄桥通道裕量调整为 3cm，避免误判全碰撞
-        near_goal_distance: 0.4 #靠近目标的距离（米）停止应用优先障碍物项，以允许机器人平稳地收敛到靠近障碍物的目标姿势，0.5 --> 0.6 -->0.3(Tues) 
+        near_goal_distance: 0.15 #0.4->0.15 仅在15cm内放宽优先避障，避免40cm外硬怼传送带铝柱/机械臂
         cost_scaling_factor: 8.0
         inflation_radius: 0.25   #与 local_costmap 膨胀层保持一致
 

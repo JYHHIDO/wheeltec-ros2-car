@@ -36,6 +36,6 @@ if [ $# -gt 0 ]; then
   printf -v EXTRA_ARGS " %q" "$@"
 fi
 
-docker exec -e PYTHONUNBUFFERED=1 ros2 bash -lc "source /opt/ros/humble/setup.bash && source /home/wheeltec/wheeltec_ros2/install/setup.bash && stdbuf -oL -eL ros2 launch wheeltec_nav2 wheeltec_nav2.launch.py${EXTRA_ARGS}" 2>&1 \
+docker exec -e PYTHONUNBUFFERED=1 -e RCUTILS_LOGGING_BUFFERED_STREAM=0 ros2 bash -lc "source /opt/ros/humble/setup.bash && source /home/wheeltec/wheeltec_ros2/install/setup.bash && stdbuf -oL -eL ros2 launch wheeltec_nav2 wheeltec_nav2.launch.py${EXTRA_ARGS}" 2>&1 \
   | awk '{ print strftime("[%Y-%m-%d %H:%M:%S]"), $0; fflush(); }' \
   | tee -a "$LOG_FILE"

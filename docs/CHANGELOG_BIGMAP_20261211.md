@@ -123,6 +123,22 @@ ssh -t wheeltec@192.168.5.200 "/home/wheeltec/run_gm_logged.sh"
    - 部署 `Git-ROS` 分支 `bigmap-recommended`（`0b611cc`）至 `/home/wheeltec/wheeltec_ros2/src/my_app` 并编译通过（1.37s），`gm_comm_node.py` MD5：`76424e9b41d42c9d028a4e8a52ab70e6`。
    - `/home/wheeltec/detect_myapp_version.sh` 已自动识别为 `recommended`，本轮日志将自动落盘至 `/home/wheeltec/drive_logs/recommended/`。
 
+5. **A/B 实测对比汇总与选型结论（2026-12-11 18:50）**
+   - 完整量化对比见独立报告：[AB测试对比总结报告_20261211.md](file:///home/kekeke/桌面/大图小车/AB测试对比总结报告_20261211.md)。
+   - **选型结论**：正式选定 **B 组（`bigmap-recommended`）** 作为 2.5m × 2.5m 大图基线（石桥村去程成功率 2/2 vs 1/3、到达均差 0.106m vs 0.168m、航向偏差 ±1.3° vs ±5°、日志降噪 90%+，且自动重试已在 18:33 实测生效）。
+
+6. **定版前三次调优与日志实时刷盘（2026-12-11 18:55，Tag `v2.1-bigmap-recommended-tuned`）**
+   - **A/B 基线备份（小车）**：`/home/wheeltec/backup_param_mini_mec_20261211_ab_baseline.yaml`（MD5 `15570609d5b6523c65dce7afa6475ea3`）；最早原版备份仍保留为 `/home/wheeltec/backup_param_mini_mec_20261211.yaml`（MD5 `dc41faf3...`）。
+   - **本次 `param_mini_mec.yaml` 调优（新 MD5：`7073b1a59503b43cb53c84da3655148d`）**：
+     - `ObstaclesCritic.near_goal_distance`: `0.4 → 0.15`（防止 40 cm 外就放松避障，根治返航 `P` 框硬怼传送带铝合金支腿与石桥村蹭机械臂）
+     - `general_goal_checker.xy_goal_tolerance`: `0.08 → 0.12`（进框后干脆停机，不贴立柱死磕）
+     - `general_goal_checker.yaw_goal_tolerance`: `0.12 → 0.20`（约 11.5°，减少死角航向微调）
+     - `FollowPath.batch_size`: `800 → 600`（减轻树莓派算力抖动，消除 10 Hz 掉帧与 8ms TF 外推超时）
+   - **日志脚本优化（`/home/wheeltec/run_nav2_logged.sh` & `/home/wheeltec/run_gm_logged.sh`）**：
+     - `docker exec` 增加 `-e PYTHONUNBUFFERED=1 -e RCUTILS_LOGGING_BUFFERED_STREAM=0`，确保 ROS 2 日志逐行实时落盘，不再依赖 `Ctrl+C` 刷缓冲。
+   - **快速回滚至 A/B 调优前参数**：
+     `cp -a /home/wheeltec/backup_param_mini_mec_20261211_ab_baseline.yaml /home/wheeltec/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml`
+
 ---
 
 ## 六、快速切换 / 回滚指令

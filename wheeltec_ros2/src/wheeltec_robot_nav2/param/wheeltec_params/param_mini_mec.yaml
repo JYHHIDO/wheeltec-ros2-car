@@ -116,34 +116,34 @@ controller_server:
     FollowPath: 
       plugin: "nav2_rotation_shim_controller::RotationShimController" #旋转控制器
       primary_controller: "nav2_mppi_controller::MPPIController" #MPPI控制器
-      angular_dist_threshold: 3.14
+      angular_dist_threshold: 0.50  #开启出发/拐弯原地先转向对准路径，避免歪着扎进桥口栏杆
       forward_sampling_distance: 0.35
       rotate_to_heading_angular_vel: 1.8
       max_angular_accel: 3.5
       simulate_ahead_time: 1.0
       rotate_to_goal_heading: True
     
-      time_steps: 32    #候选轨迹中的时间步长（点）数
+      time_steps: 24    #候选轨迹中的时间步长（点）数（缩短前瞻并降低树莓派算力负担）
       model_dt: 0.1    #每个时间步长的时间步长的长度dt（以秒为单位）是预测范围
-      batch_size: 1500  #在给定迭代中从当前最佳控制序列中随机采样的候选轨迹的数量
+      batch_size: 800   #降低采样数以稳定 10Hz 控制循环，减少掉频
       vx_std: 0.15      #Vx 的抽样标准差
-      vy_std: 0.03      #Vy 的抽样标准差
+      vy_std: 0.08      #Vy 的抽样标准差（Omni 麦轮全向横移）
       wz_std: 0.25      #Wz（角速度）的抽样标准差
       vx_max: 0.20 #兼顾制动距离      #目标最大前进速度（米/秒）
       vx_min: -0.10 #允许窄小场地低速倒车，但限制在 0.10m/s     #目标最大反向速度（米/秒）
-      vy_max: 0.0 #DiffDrive 不横移，减少斜切路线       #如果使用Omni运动模型，目标最大横向速度（m/s）
+      vy_max: 0.12      #启用麦轮低速横移，提升桥口窄通道通过与脱困能力
       wz_max: 1.80 #进一步降低转弯幅度      #最大旋转速度（弧度/秒）
       ax_max: 0.80 #1.5
       ax_min: -0.80  #-1.5
-      ay_max: 0.0
+      ay_max: 0.80
       # az_max 在 Humble MPPI 中未声明，使用 max_angular_accel 控制最大角加速度
       iteration_count: 1 #迭代次数
       prune_distance: 1.5 #路径上距离机器人最近点的距离（米）
       enforce_path_inversion: false
-      transform_tolerance: 0.1 #使用 TF（s）进行数据转换的时间容差
+      transform_tolerance: 0.3 #放宽 TF 容差，消除 5~7ms 外推报错
       temperature: 0.3 #根据成本选择轨迹，0表示使用成本最佳的控制，巨大的值将导致仅取所有轨迹的平均值而不考虑成本。
       gamma: 0.015 #平滑度（高）和低能耗（低）之间的权衡,保持默认值
-      motion_model: "DiffDrive" #用于轨迹规划的所需运动模型。选项包括DiffDrive、Omni或Ackermann。
+      motion_model: "Omni" #麦轮全向运动模型，允许低速横移避障与过桥对准
       visualize: false #是否发布调试轨迹以供可视化。
       TrajectoryVisualizer: #轨迹可视化
         trajectory_step: 5 #轨迹之间的步骤可视化以对候选轨迹池进行下采样
@@ -175,10 +175,10 @@ controller_server:
         critical_weight: 30.0 #应用于临界碰撞的权重，用于collision_margin_distance防止近距离碰撞
         consider_footprint: true #是否使用点成本（如果机器人是圆形的或者计算能力低）或计算 SE2 足迹成本
         collision_cost: 10000.0 #应用于轨迹中真实碰撞的成本。
-        collision_margin_distance: 0.05 #碰撞边缘距离，应该设置在0.05-0.2之间，请确保将此参数设置为预计机器人需要穿越的最窄空间
+        collision_margin_distance: 0.03 #窄桥通道裕量调整为 3cm，避免误判全碰撞
         near_goal_distance: 0.4 #靠近目标的距离（米）停止应用优先障碍物项，以允许机器人平稳地收敛到靠近障碍物的目标姿势，0.5 --> 0.6 -->0.3(Tues) 
-        cost_scaling_factor: 3.0
-        inflation_radius: 0.145  #略大于车体内切圆
+        cost_scaling_factor: 8.0
+        inflation_radius: 0.25   #与 local_costmap 膨胀层保持一致
 
       PreferForwardCritic: #激励机器人前进，而不是后退
         enabled: true
@@ -236,8 +236,8 @@ local_costmap:
       plugins: ["voxel_layer","inflation_layer"] #插件包括:{“体素层”，“膨胀层”}
       inflation_layer:                             #膨胀层参数
         plugin: "nav2_costmap_2d::InflationLayer"  #膨胀层插件。
-        cost_scaling_factor: 15.0  # 进一步加快衰减，减弱远处膨胀障碍感
-        inflation_radius: 0.70  # 按要求保留 0.70m 局部膨胀
+        cost_scaling_factor: 8.0   # 与 MPPI ObstaclesCritic 保持一致
+        inflation_radius: 0.25   # 从 0.70m 回调至 0.25m，避免 60cm 栏杆触发 MPPI 全碰撞
       voxel_layer:
         plugin: "nav2_costmap_2d::VoxelLayer"      #体素层插件。
         enabled: True
@@ -257,7 +257,7 @@ local_costmap:
           raytrace_max_range: 10.0                  #控制光线追踪从代价地图中清除障碍物的最大范围 
           raytrace_min_range: 0.0                  #控制光线追踪从代价地图中清除障碍物的最大范围 
           obstacle_max_range: 2.5                   #控制代价地图上标记障碍物的最大范围
-          obstacle_min_range: 0.0                   #控制代价地图上标记障碍物的最小范围
+          obstacle_min_range: 0.22                  #滤除车体中层立柱与后侧线束 15~22cm 雷达自遮挡
 
       always_send_full_costmap: True                 #是否每次更新时都发送完整的成本图，而不是更新
   local_costmap_client:
@@ -293,7 +293,7 @@ global_costmap:
           raytrace_max_range: 10.0                 #控制光线追踪从代价地图中清除障碍物的最大范围 
           raytrace_min_range: 0.0                  #控制光线追踪从代价地图中清除障碍物的最大范围 
           obstacle_max_range: 2.5                  #控制代价地图上标记障碍物的最大范围
-          obstacle_min_range: 0.0                  #控制代价地图上标记障碍物的最小范围
+          obstacle_min_range: 0.22                 #滤除车体中层立柱与后侧线束 15~22cm 雷达自遮挡
       static_layer: #静态层参数
         plugin: "nav2_costmap_2d::StaticLayer"     #静态层插件
         map_subscribe_transient_local: True

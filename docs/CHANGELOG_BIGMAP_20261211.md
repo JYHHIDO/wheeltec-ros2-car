@@ -1,0 +1,140 @@
+# 大图切换修改日志
+
+- **记录时间**：2026-12-11
+- **小车主机**：`wheeltec@192.168.5.200`（Docker 容器 `ros2`，车型 `mini_mec`）
+- **Git 仓库**：`/home/kekeke/桌面/Git-ROS`（远端 `https://github.com/JYHHIDO/wheeltec-ros2-car.git`）
+- **上位机终端目录**：`/home/kekeke/桌面/大图小车/zhongduan`（2.5m × 2.5m 大图版）
+
+---
+
+## 一、变更前基线与备份
+
+1. **Git 基线核对**
+   - 分支：`main`（commit `8f2d482`），与 `origin/main` 完全同步（`0 / 0`）。
+   - 已逐文件校验 `Git-ROS` 与小车实机代码，`gm_comm_node.py`、`gm_protocol.py`、`gm_serial_link.py`、`param_mini_mec.yaml`、`WHEELTEC.pgm`、`WHEELTEC.yaml`、`Quaternion_Solution.cpp` 的 MD5 逐字节一致。
+2. **小车实机替换前备份**
+   - 备份路径（树莓派上）：`/home/wheeltec/backup_my_app_before_bigmap_replace_20261211`
+   - 备份内容：替换前小车正在运行的 2.5m × 1.4m 小图版 `/home/wheeltec/wheeltec_ros2/src/my_app` 完整目录（含历史备份文件）。
+
+---
+
+## 二、Git 测试分支变更记录（`/home/kekeke/桌面/Git-ROS`）
+
+均基于 `main`（`8f2d482`）切出，当前仅保留在本地待实车测试：
+
+### 1. `bigmap-replace-myapp`（commit `0680caa`）—— 完全替换方案【当前已烧录至小车】
+- **改动**：用 `/home/kekeke/桌面/大图小车/my_app` 整包替换 `wheeltec_ros2/src/my_app`（7 文件变更）。
+  - 修改：`my_app/gm_comm_node.py`、`package.xml`、`setup.py`
+  - 新增：`README.md`、`test/test_gm_protocol.py`
+  - 重命名：`my_app/waypoint_flollower.py` → `my_app/waypoint_follower.py`
+  - 删除：`my_app/serial_nav2.py`
+- **关键参数**：
+  - `map_width = 2.5`、`map_height = 2.5`、`map_offset_x = 0.20`、`map_offset_y = 1.25`
+  - `POINT_HOME = (0.0, 0.0)` → 控制台 `(0.20, 1.25)`
+  - `POINT_QINGSHAN = (1.63, 1.0)` → 控制台 `(1.83, 0.25)`（出发语音 `0x07` / 到达语音 `0x05`）
+  - `POINT_SHIQIAO = (1.63, -1.0)` → 控制台 `(1.83, 2.25)`（出发语音 `0x08` / 到达语音 `0x06`）
+
+### 2. `bigmap-recommended`（commit `0b611cc`）—— 推荐合并方案【待对比测试】
+- **改动**：仅修改 `wheeltec_ros2/src/my_app/my_app/gm_comm_node.py`（+77 / -40 行）。
+  - 保留 12 月小车版的 1Hz TF 定位健康检查与故障上报、指令前 TF 校验、Nav2 失败自动重试（`nav_max_retries=2`）、8cm 近似到点容错、剩余距离 1Hz 日志节流。
+  - 切回 2.5m × 2.5m 大图参数与三点任务配置（返航点 / 青山村 / 石桥村及对应语音、朝向）。
+  - 新增 `enable_reverse_parking` 参数（默认 `False` 关闭；需启用倒车入库时传 `-p enable_reverse_parking:=true`，且已兼容青山村）。
+
+---
+
+## 三、本次小车烧录与编译验收
+
+1. **部署操作**
+   - 启动树莓派 `ros2` 容器，清理旧 `/home/wheeltec/wheeltec_ros2/{src,build,install}/my_app`。
+   - 从 `Git-ROS` 分支 `bigmap-replace-myapp`（`0680caa`）导出 `wheeltec_ros2/src/my_app` 并解压至树莓派 `/home/wheeltec/wheeltec_ros2/src/my_app`。
+   - 执行 `/home/wheeltec/build_my_app.sh`（`colcon build --packages-select my_app --symlink-install`），1.39s 编译成功。
+2. **验收结果**
+   - `gm_comm_node.py` MD5：`551335b0858c2c8a3442ee730867bc4e`（与 `/home/kekeke/桌面/大图小车/my_app` 及 `0680caa` 完全一致）。
+   - `ros2 pkg executables my_app` 正常列出：`gm_comm_node`、`get_robot_pose`、`nav_to_pose`、`waypoint_follower`、`arm_joint_publisher`、`test_serial`。
+   - 容器内模块导入验证通过：`HOME=(0.0, 0.0)`、`QINGSHAN=(1.63, 1.0)`、`SHIQIAO=(1.63, -1.0)`。
+
+---
+
+## 四、配套启动指令
+
+### 1. 本机上位机终端（`2.5×2.5` 大图控制台 `zhongduan`）
+
+> 状态：**已于 2026-12-11 在本机清理旧产物并重新编译通过**（`guide_comm` + `guide_map_gui`，14.5s，协议单测与离屏启动验收通过），现在可直接运行 `./run_gui.sh`。
+
+```bash
+cd /home/kekeke/桌面/大图小车/zhongduan
+
+# 启动大图导航控制台（默认 UDP 8899、2.5m×2.5m、基站 (0.20, 1.25)）
+./run_gui.sh
+
+# 若路由器/热点过滤广播，改用静态对端单播连接小车：
+./run_gui.sh --static-peers "192.168.5.200"
+```
+
+### 2. 小车树莓派端（`wheeltec@192.168.5.200`）
+
+**带自动分版本行驶日志的启动方式（推荐，用于 A/B 对比测试）**：
+- 树莓派已配置 `/home/wheeltec/detect_myapp_version.sh`、`/home/wheeltec/run_nav2_logged.sh`、`/home/wheeltec/run_gm_logged.sh`。
+- 自动识别当前车上运行的版本，日志互不混淆：
+  - 完全替换版：`/home/wheeltec/drive_logs/replace_myapp/`
+  - 推荐合并版：`/home/wheeltec/drive_logs/recommended/`
+
+```bash
+# 终端 1：启动 Nav2（带时间戳同步写 nav2_*.log）
+ssh -t wheeltec@192.168.5.200 "/home/wheeltec/run_nav2_logged.sh"
+
+# 终端 2：启动 GM 节点（带时间戳同步写 gm_*.log）
+ssh -t wheeltec@192.168.5.200 "/home/wheeltec/run_gm_logged.sh"
+```
+
+（若不记日志，原方式 `ssh wheeltec@192.168.5.200 "/home/wheeltec/run_gm_node.sh"` 仍保留可用。）
+
+> 若广播受限，可在容器内手动带 `static_peers` 启动小车 GM 节点（替换为本机 IP，例如 `192.168.5.4`）：
+> ```bash
+> docker exec -it ros2 bash -lc "source /opt/ros/humble/setup.bash && source /home/wheeltec/wheeltec_ros2/install/setup.bash && ros2 run my_app gm_comm_node --ros-args -p static_peers:=192.168.5.4"
+> ```
+
+---
+
+## 五、实车首测问题与 Nav2 参数调优记录（2026-12-11 16:57）
+
+1. **首测现象与日志根因**（`gm_20261211_164213.log` + `nav2_20261211_164147.log`）
+   - 下发石桥村 `(1.66, -0.98)` 后出发约 29 cm 即停住。
+   - 根因不在 `my_app`，而是 Nav2 的 `MPPIController` 连续报 `Optimizer reset` → `Optimizer fail to compute path`：前方 60 cm 处有栏杆，而 `local_costmap` 膨胀半径高达 `0.70 m` 且与 MPPI `ObstaclesCritic` 参数不匹配；同时树莓派 `batch_size=1500` 过重导致控制/规划掉频及 TF 5~7 ms 外推报错。
+2. **本次修改**（目标：`/home/wheeltec/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml`，MD5 更新为 `81f40e9b16e316cfeb9c3f48a4f0361b`）
+   - 原文件备份：`/home/wheeltec/backup_param_mini_mec_20261211.yaml`
+   - `local_costmap.inflation_layer`：`inflation_radius: 0.70 → 0.25`，`cost_scaling_factor: 15.0 → 8.0`
+   - `MPPI ObstaclesCritic`：`inflation_radius: 0.145 → 0.25`，`cost_scaling_factor: 3.0 → 8.0`（与 `local_costmap` 对齐）
+   - `MPPI FollowPath`：`batch_size: 1500 → 800`，`time_steps: 32 → 24`，`transform_tolerance: 0.1 → 0.3`
+   - 回滚命令：`cp -a /home/wheeltec/backup_param_mini_mec_20261211.yaml /home/wheeltec/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml`
+
+3. **二测现场排查与二次调优（2026-12-11 17:24，MD5 更新为 `15570609d5b6523c65dce7afa6475ea3`）**
+   - **实测根因**：抓取实时 `/scan`、`/local_costmap/costmap` 并核对现场照片发现：
+     1. 激光雷达装在中层两块铝板之间，后方 15.4~22.4 cm 处正好是车体自身的金属立柱与垂出的红黑电源线束，在 `obstacle_min_range: 0.0` 下被持续标为车尾紧贴的致命障碍 `#`；
+     2. `angular_dist_threshold: 3.14` 关闭了原地先转向且 `motion_model: DiffDrive` 禁用了麦轮横移，导致小车从 `P` 出发后歪着扎向木桥口白色栏杆，前后被夹死触发 `Optimizer fail to compute path`。
+   - **本次追加修改**：
+     - `local_costmap` & `global_costmap`：`obstacle_min_range: 0.0 → 0.22`（滤除车体中层立柱与后侧线束 15~22 cm 自身回波）
+     - `FollowPath`：`angular_dist_threshold: 3.14 → 0.50`（开启出发/拐弯前原地先转向对准路径）
+     - `FollowPath`：`motion_model: "DiffDrive" → "Omni"`，`vy_max: 0.0 → 0.12`，`vy_std: 0.03 → 0.08`，`ay_max: 0.0 → 0.80`（恢复麦轮全向横移过桥/脱困能力）
+     - `ObstaclesCritic`：`collision_margin_distance: 0.05 → 0.03`（适配约 45~50 cm 窄桥口）
+
+4. **切换至推荐合并版 `bigmap-recommended` 开始 B 组对比测试（2026-12-11 18:09）**
+   - 保持 `WHEELTEC.pgm`（`1de3dfc4...`）与 `param_mini_mec.yaml`（`15570609...`）完全不变（严格控制变量）。
+   - 部署 `Git-ROS` 分支 `bigmap-recommended`（`0b611cc`）至 `/home/wheeltec/wheeltec_ros2/src/my_app` 并编译通过（1.37s），`gm_comm_node.py` MD5：`76424e9b41d42c9d028a4e8a52ab70e6`。
+   - `/home/wheeltec/detect_myapp_version.sh` 已自动识别为 `recommended`，本轮日志将自动落盘至 `/home/wheeltec/drive_logs/recommended/`。
+
+---
+
+## 六、快速切换 / 回滚指令
+
+### 切到推荐合并版（`bigmap-recommended`）测试
+```bash
+ssh wheeltec@192.168.5.200 'docker start ros2 >/dev/null && docker exec ros2 bash -lc "rm -rf /home/wheeltec/wheeltec_ros2/{src,build,install}/my_app"'
+git -C /home/kekeke/桌面/Git-ROS archive bigmap-recommended -- wheeltec_ros2/src/my_app | ssh wheeltec@192.168.5.200 'tar -xf - --strip-components=2 -C /home/wheeltec/wheeltec_ros2/src'
+ssh wheeltec@192.168.5.200 '/home/wheeltec/build_my_app.sh'
+```
+
+### 回滚到替换前的小图原版
+```bash
+ssh wheeltec@192.168.5.200 'docker start ros2 >/dev/null && docker exec ros2 bash -lc "rm -rf /home/wheeltec/wheeltec_ros2/{src,build,install}/my_app" && cp -a /home/wheeltec/backup_my_app_before_bigmap_replace_20261211 /home/wheeltec/wheeltec_ros2/src/my_app && /home/wheeltec/build_my_app.sh'
+```

@@ -15,18 +15,17 @@ setup(
     zip_safe=True,
     maintainer='wheeltec',
     maintainer_email='wheeltec@todo.todo',
-    description='TODO: Package description',
+    description='智能车应用功能包: GM 协议通信节点 (GuideMap Protocol v1)',
     license='Apache-2.0',
     tests_require=['pytest'],
     entry_points={
         'console_scripts': [
-            "get_robot_pose      = my_app.get_robot_pose      :main",     #声明可执行文件
+            "get_robot_pose      = my_app.get_robot_pose      :main",     # 声明可执行文件
             "nav_to_pose         = my_app.nav_to_pose         :main",
-            "waypoint_flollower  = my_app.waypoint_flollower  :main",
+            "waypoint_follower   = my_app.waypoint_follower   :main",
             "arm_joint_publisher = my_app.arm_joint_publisher :main",
-            "serial_nav2         = my_app.serial_nav2         :main",
+            "gm_comm_node        = my_app.gm_comm_node        :main",     # GM 协议通信节点
             "test_serial         = my_app.test_serial         :main",
-            "gm_comm_node        = my_app.gm_comm_node        :main",
         ],
     },
 )

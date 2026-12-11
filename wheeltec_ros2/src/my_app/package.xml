@@ -3,7 +3,7 @@
 <package format="3">
   <name>my_app</name>
   <version>0.0.0</version>
-  <description>TODO: Package description</description>
+  <description>智能车应用功能包: GM 协议通信节点 (串口协议已迁移至 GuideMap Protocol v1, UDP)</description>
   <maintainer email="wheeltec@todo.todo">wheeltec</maintainer>
   <license>Apache-2.0</license>
 
@@ -11,27 +11,23 @@
   <depend>rclpy</depend>
   <depend>geometry_msgs</depend>
   <depend>nav_msgs</depend>
-  <depend>sensor_msgs</depend>
-  <depend>std_msgs</depend>
-  <depend>example_interfaces</depend>
-  <depend>tf2_ros</depend>
-  <depend>tf_transformations</depend>
   <depend>nav2_simple_commander</depend>
-
+  
   <!-- 导航系统依赖 -->
   <depend>nav2_common</depend>
-
+  
   <!-- 参数处理依赖 -->
   <depend>rcl_interfaces</depend>
-
-  <!-- 串口支持（C++ serial 与 Python pyserial） -->
+  
+  <!-- 串口支持（语音播报模块） -->
   <depend>serial</depend>
-  <exec_depend>python3-serial</exec_depend>
 
   <test_depend>ament_copyright</test_depend>
   <test_depend>ament_flake8</test_depend>
   <test_depend>ament_pep257</test_depend>
   <test_depend>python3-pytest</test_depend>
+  <test_depend>sensor_msgs</test_depend>
+  <test_depend>python3-pyserial</test_depend>
 
   <export>
     <build_type>ament_python</build_type>

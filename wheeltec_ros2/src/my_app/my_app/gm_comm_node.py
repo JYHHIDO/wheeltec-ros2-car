@@ -11,13 +11,11 @@
 #  按用户确认, 已废弃的分拣播报业务 (原 0xD0~0xD3 指令) 已移除。
 #
 #  通信职责:
-#    - 周期上报: HEARTBEAT (默认2Hz) / POSITION_REPORT ≥2Hz (默认5Hz) /
+#    - 周期上报: HEARTBEAT 1Hz / POSITION_REPORT ≥2Hz (默认5Hz) /
 #                状态变化时 STATUS_REPORT
 #    - 指令应答: GOTO_COORD / RETURN_BASE / START_DEVICE / STOP_DEVICE
 #                -> ACK/NACK (单播回控制台)
 #    - 自检应答: SELFCHECK_REQ -> SELFCHECK_RESP + 若干 SELFCHECK_LOG
-#    - 异常上报: 定位坐标 (TF) 不可用 -> 状态置"故障"+错误码, 恢复后自动清除;
-#                导航任务失败 -> 状态回期望值 + 错误码(其他)
 #  语音串口(/dev/ttyAMA0)仍用于本地语音播报模块, 该子协议未变。
 #
 #  坐标规范 (重要):
@@ -28,7 +26,8 @@
 #                         map_θ = -car_θ
 #      控制台 -> 智能车:  car_x = map_x - offset_x;  car_y = offset_y - map_y
 #                         car_θ = -map_θ
-#    当前仅保留一个任务点：石桥村；返航点为 P 点。
+#    任务点 (青山村/石桥村/返航点) 配置见下方 POINT_* 常量 (车体坐标系);
+#    例如青山村 (1.63, 1.0) 在控制台地图上为 (1.83, 0.25)。
 #    旧的串口偏移方案 (接收 x-0.15 / -y+0.2, 发送 +20cm/+15cm) 为废案, 已全部去除。
 # ============================================================================
 import math
@@ -36,7 +35,7 @@ import queue
 
 import rclpy
 from rclpy.node import Node
-from geometry_msgs.msg import PoseStamped, Twist
+from geometry_msgs.msg import PoseStamped
 try:
     from nav2_simple_commander.robot_navigator import BasicNavigator, TaskResult
 except ImportError:                      # 兼容旧版：拿不到 TaskResult 时按“到达即成功”处理
@@ -48,8 +47,7 @@ from tf_transformations import euler_from_quaternion                # 四元数�
 import serial                                                       # 语音模块串口
 
 from my_app.gm_protocol import (BATTERY_UNKNOWN, CONTROL_CMD_MAX, CONTROL_CMD_MIN,
-                                DEV_STATUS_FAULT, DEV_STATUS_IDLE, DEV_STATUS_RUNNING,
-                                DEVICE_TYPE_CAR, ERR_FAULT, ERR_OTHER,
+                                DEV_STATUS_IDLE, DEV_STATUS_RUNNING, DEVICE_TYPE_CAR,
                                 ERR_BAD_PARAM, ERR_BUSY, ERR_UNSUPPORTED, ID_BROADCAST,
                                 SELFCHECK_OK, SELFCHECK_UNKNOWN, SELFCHECK_WARN,
                                 Control, GmLink, Packet, control_name, parse_goto)
@@ -75,23 +73,14 @@ def declare_float_param(node, name, default):
 # 说明: 此处坐标为智能车自身坐标系 (HOME=(0,0), AMCL 启动原点), 与
 #       GOTO_COORD 经 to_car_coord() 换算后的目标点同系; 与原串口版一致。
 #       换算到控制台地图坐标系 (X 平移 + Y 轴取反):
-#         P 点     (0.0, 0.0)  -> 控制台 (0.20, 0.20)
-#         石桥村   (0.95, -1.70) -> 控制台 (1.15, 1.90)
-POINT_HOME     = (0.0, 0.0)      # AMCL/Nav2 起点（控制台转换后为 0.20,0.20）
-POINT_SHIQIAO  = (1.65, -0.95)  # 控制台 (1.85,1.15) 对应的 Nav2 目标
+#         返航点   (0.0, 0.0)  -> 控制台 (0.20, 1.25)
+#         青山村   (1.63, 1.0) -> 控制台 (1.83, 0.25)
+#         石桥村   (1.63, -1.0)-> 控制台 (1.83, 2.25)
+POINT_HOME     = (0.0, 0.0)      # 返航点（起点）
+POINT_QINGSHAN = (1.63, 1.0)     # 青山村
+POINT_SHIQIAO  = (1.63, -1.0)    # 石桥村
 
 POINT_RADIUS = 0.08              # 任务点判定半径（米，8cm）
-
-# 倒车入库：先到目标/返航点正前方 offset 处的提前点，再直线倒车进入中心。
-# 要求：先到目标前 0.30 m 的预瞄点，再直线倒车进入目标中心。
-REVERSE_PRE_OFFSET = 0.30
-SHIQIAO_REVERSE_PRE_OFFSET = 0.20
-REVERSE_TRIGGER_RADIUS = 0.15
-SHIQIAO_APPROACH_YAW = math.pi / 2.0
-
-# ========== 异常上报 (状态如实汇报, 不介入底层控制) ==========
-HEALTH_CHECK_PERIOD = 1.0        # 定位健康检查周期 (秒)
-FAULT_CONFIRM_COUNT = 3          # 连续 N 次检查失败才判定故障 (1Hz 下约 3 秒, 抑制瞬时抖动)
 
 
 class GmCommNode(Node):
@@ -106,36 +95,9 @@ class GmCommNode(Node):
         self.navigating = False         # 导航状态标志
         self.tf_timer = None
         self.nav_monitor_timer = None
-        self.retry_timer = None
-        self.nav_retry_count = 0
-        self.active_goal_pose = None
-        self.current_task_name = None   # 当前任务点名称(石桥村/None)
+        self.current_task_name = None   # 当前任务点名称(青山村/石桥村/None)
         self.nav_goal = None            # 本次语义导航目标(x,y)，用于到达记录
         self.nav_completed = False      # 导航成功完成标志（到达才记录位姿）
-        # 石桥村倒车入库状态
-        self.cmd_vel_pub = self.create_publisher(Twist, '/cmd_vel', 10)
-        self.reverse_goal = None
-        self.reversing = False
-        self.reverse_timer = None
-        self.reverse_elapsed = 0.0
-        self.reverse_start_pose = None
-        self.reverse_odom_start = None
-        self.reverse_odom_yaw_start = 0.0
-        self.reverse_odom_target_yaw = 0.0
-        self.reverse_target_distance = 0.0
-        self.reverse_approach_yaw = None
-        self.reverse_aligned = False
-        self.reverse_align_ok_count = 0
-        self.reverse_line_yaw = None
-        self.reverse_pre_goal = None
-        self.reverse_align_elapsed = 0.0
-        # 异常上报状态: fault_code=None 表示无故障; 故障期间状态保持"故障",
-        # 期望状态暂存于 _desired_status, 待故障恢复后自动生效
-        self.fault_code = None
-        self._desired_status = DEV_STATUS_IDLE
-        self._last_error_code = 0
-        self._tf_fail_count = 0         # 定位检查连续失败次数
-        self.health_timer = None
 
         # ---- 参数: GM 协议链路 ----
         self.declare_parameter('device_id', 1)                     # 本车设备ID (1~253, 局域网内唯一)
@@ -154,9 +116,6 @@ class GmCommNode(Node):
         # 远程启停门控(默认开): 控制台"启动设备"后才执行 GOTO/RETURN_BASE 任务;
         # "关闭设备"取消导航回待机。无控制台单独调试传 remote_gate:=false。
         self.declare_parameter('remote_gate', True)
-        # 导航任务失败后的自动重试次数与等待时间；手动停机不会触发任何拉起。
-        self.declare_parameter('nav_max_retries', 2)
-        self.declare_parameter('nav_retry_delay_sec', 2.0)
 
         # ---- 参数: 地图与坐标映射 ----
         # 坐标规范: 智能车 HOME 点默认为自身坐标系原点 (0,0), 其在控制台地图
@@ -188,14 +147,12 @@ class GmCommNode(Node):
         self.serial_baud = self.get_parameter('serial_baud').value
         # 远程启停门控: 上电默认未启动, 等待控制台"启动设备"指令
         self.remote_gate = bool(self.get_parameter('remote_gate').value)
-        self.nav_max_retries = int(self.get_parameter('nav_max_retries').value)
-        self.nav_retry_delay_sec = float(self.get_parameter('nav_retry_delay_sec').value)
         self._remote_enabled = not self.remote_gate   # 门控关闭时视为已放行(旧行为)
         # 浮点参数: 未传入用默认值, 传入时用传入值 (整数/浮点写法均可)
         self.map_width = declare_float_param(self, 'map_width', 2.5)         # 地图宽 (米)
-        self.map_height = declare_float_param(self, 'map_height', 1.4)       # 地图高 (米)
+        self.map_height = declare_float_param(self, 'map_height', 2.5)       # 地图高 (米)
         self.map_offset_x = declare_float_param(self, 'map_offset_x', 0.20)  # 初始偏移 X (米)
-        self.map_offset_y = declare_float_param(self, 'map_offset_y', 0.20)  # 初始偏移 Y (米)
+        self.map_offset_y = declare_float_param(self, 'map_offset_y', 1.25)  # 初始偏移 Y (米)
         self.enable_continuous_report = self.get_parameter('enable_continuous_report').value
         self.position_report_hz = declare_float_param(self, 'position_report_hz', 5.0)  # 上报频率
         self.voice_port = self.get_parameter('voice_port').value
@@ -230,10 +187,6 @@ class GmCommNode(Node):
         # TF监听器初始化
         self.buffer_ = Buffer()
         self.listener_ = TransformListener(self.buffer_, self)
-
-        # 定位健康检查 (1Hz): 定位/里程计链路异常时如实上报"故障"状态
-        self.health_timer = self.create_timer(HEALTH_CHECK_PERIOD,
-                                              self.check_position_health)
 
         # 位置上报定时器
         if self.enable_continuous_report:
@@ -398,10 +351,6 @@ class GmCommNode(Node):
             self.send_nack(pkt, pkt.control, ERR_BAD_PARAM)
             self.get_logger().warning("坐标指令超出地图范围: (%.2f, %.2f)" % (map_x, map_y))
             return
-        if not self.tf_available():
-            self.send_nack(pkt, pkt.control, ERR_BUSY)
-            self.get_logger().error("map->base_footprint 不可用，拒绝导航指令")
-            return
         # 地图坐标 -> 车体运动坐标 (协议文档 §2.7)
         target_x, target_y = self.to_car_coord(map_x, map_y)
 
@@ -410,7 +359,9 @@ class GmCommNode(Node):
             self.get_logger().warning("当前已有导航任务进行中，取消前一个任务")
             self.cancel_navigation()
         name = self.point_name(target_x, target_y)
-        if name == '石桥村':
+        if name == '青山村':
+            self.send_voice_command(0x00, 0x07)  # 语音：出发去青山村
+        elif name == '石桥村':
             self.send_voice_command(0x00, 0x08)  # 语音：出发去石桥村
         self.get_logger().info(
             f"小车执行导航到目标点 ({target_x:.2f}, {target_y:.2f}) 任务点={name}")
@@ -424,10 +375,6 @@ class GmCommNode(Node):
             self.send_nack(pkt, pkt.control, ERR_BUSY)
             self.get_logger().warning(
                 "设备未启动(等待控制台\"启动设备\"), 拒绝返航指令")
-            return
-        if not self.tf_available():
-            self.send_nack(pkt, pkt.control, ERR_BUSY)
-            self.get_logger().error("map->base_footprint 不可用，拒绝返航指令")
             return
         # 检查是否正在导航
         if self.navigating:
@@ -445,25 +392,11 @@ class GmCommNode(Node):
     #  任务点判定与位姿查询
     # ------------------------------------------------------------------ #
     def point_name(self, x, y):
-        """返回石桥村任务点名称，不在范围内返回 None"""
-        for name, (cx, cy) in (('石桥村', POINT_SHIQIAO),):
+        """返回任务点名称(青山村/石桥村)，不在任务点范围内返回 None"""
+        for name, (cx, cy) in (('青山村', POINT_QINGSHAN), ('石桥村', POINT_SHIQIAO)):
             if abs(x - cx) <= POINT_RADIUS and abs(y - cy) <= POINT_RADIUS:
                 return name
         return None
-
-    def get_odom_pose(self):
-        """返回 odom_combined 下位姿，用于短距离倒车计程。"""
-        try:
-            t = self.buffer_.lookup_transform('odom_combined', 'base_footprint',
-                                              rclpy.time.Time(seconds=0),
-                                              timeout=rclpy.time.Duration(seconds=0.05))
-            transform = t.transform
-            _, _, yaw = euler_from_quaternion([
-                transform.rotation.x, transform.rotation.y,
-                transform.rotation.z, transform.rotation.w])
-            return (transform.translation.x, transform.translation.y, yaw)
-        except Exception:
-            return None
 
     def get_current_pose(self):
         """返回 map 系下当前位姿 (x, y, yaw)，失败返回 None"""
@@ -493,67 +426,12 @@ class GmCommNode(Node):
                 Packet.nack(self.device_id, pkt.src, for_control, err_code), pkt.src):
             self.get_logger().warning("NACK 发送失败 (目标 0x%02X 不在线)" % pkt.src)
 
-    # ------------------------------------------------------------------ #
-    #  状态上报与异常上报 (只做状态如实汇报, 不介入底层控制)
-    # ------------------------------------------------------------------ #
-    def _apply_status(self, status, error_code=0):
-        """实际更新运行状态: 同步进心跳(控制台设备列表显示), 状态或错误码
-        变化时补发一次 STATUS_REPORT (控制台日志显示)"""
-        if (status == self.gm_link.device_status()
-                and error_code == self._last_error_code):
-            return
-        self._last_error_code = error_code
-        self.gm_link.set_device_status(status)
-        self.gm_link.send_broadcast(
-            Packet.status_report(self.device_id, status, BATTERY_UNKNOWN,
-                                 error_code))
-
-    def set_status(self, status, error_code=0):
-        """更新运行状态; 故障期间保持"故障"态, 期望状态暂存待恢复后生效"""
-        self._desired_status = status
-        if self.fault_code is not None:
-            return
-        self._apply_status(status, error_code)
-
-    def report_fault(self, error_code, reason):
-        """异常上报: 状态置"故障"并携带错误码 (同类故障不重复发送)"""
-        if self.fault_code == error_code:
-            return
-        self.fault_code = error_code
-        self.get_logger().error(
-            "异常上报: %s (状态=故障, 错误码=0x%02X)" % (reason, error_code))
-        self._apply_status(DEV_STATUS_FAULT, error_code)
-
-    def clear_fault(self, reason):
-        """故障恢复: 回到期望状态并清除错误码"""
-        if self.fault_code is None:
-            return
-        self.fault_code = None
-        self.get_logger().info("故障恢复: %s" % reason)
-        self._apply_status(self._desired_status, 0)
-
-    def check_position_health(self):
-        """定位健康检查 (1Hz): 连续失败判定为故障并上报, 恢复后自动清除。
-
-        对应实机曾出现的故障: 底盘里程计/TF 链中断 -> odom 坐标系消失 ->
-        Nav2 无法规划与恢复 -> 导航必然失败。本节点不介入底层控制,
-        只把该状态如实上报给控制台。
-        """
-        try:
-            self.buffer_.lookup_transform('map', 'base_footprint',
-                                          rclpy.time.Time(seconds=0),
-                                          timeout=rclpy.time.Duration(seconds=0.02))
-            ok = True
-        except Exception:
-            ok = False
-        if ok:
-            self._tf_fail_count = 0
-            self.clear_fault('定位坐标 (TF map->base_footprint) 已恢复')
-        else:
-            self._tf_fail_count += 1
-            if self._tf_fail_count >= FAULT_CONFIRM_COUNT:
-                self.report_fault(
-                    ERR_FAULT, '定位坐标 (TF map->base_footprint) 不可用')
+    def set_status(self, status):
+        """更新运行状态并同步进心跳; 状态变化时补发一次 STATUS_REPORT"""
+        if status != self.gm_link.device_status():
+            self.gm_link.set_device_status(status)
+            self.gm_link.send_broadcast(
+                Packet.status_report(self.device_id, status, BATTERY_UNKNOWN, 0))
 
     def send_selfcheck(self, dst):
         """自检应答: 总体结果 + 模块列表 + 若干日志 (协议文档 §2.6)"""
@@ -723,17 +601,6 @@ class GmCommNode(Node):
         self.current_task_name = self.point_name(x, y)
         self.nav_goal = (x, y)            # 语义目标（石桥记录中心点）
         self.nav_completed = False
-        self.nav_retry_count = 0
-        if self.retry_timer is not None and not self.retry_timer.is_canceled():
-            self.retry_timer.cancel()
-        self.reverse_goal = None
-        self.reverse_approach_yaw = None
-        self.reverse_pre_goal = None
-        self.reverse_odom_start = None
-        self.reverse_odom_yaw_start = 0.0
-        self.reverse_odom_target_yaw = 0.0
-        self.reverse_target_distance = 0.0
-        self.reverse_align_elapsed = 0.0
 
         # 创建目标位姿
         goal_pose = PoseStamped()
@@ -743,27 +610,13 @@ class GmCommNode(Node):
         goal_pose.pose.position.y = y
 
         if abs(x - POINT_HOME[0]) < 1e-6 and abs(y - POINT_HOME[1]) < 1e-6:
-            # 返航点同样倒车入库：先到 P 点前方 0.30 m，再倒车回 P。
-            yaw = 0.0
-            self.reverse_goal = (x, y)
-            self.reverse_approach_yaw = yaw
-            goal_pose.pose.position.x = x + REVERSE_PRE_OFFSET * math.cos(yaw)
-            goal_pose.pose.position.y = y + REVERSE_PRE_OFFSET * math.sin(yaw)
-            self.reverse_pre_goal = (goal_pose.pose.position.x, goal_pose.pose.position.y)
-            self.get_logger().info(
-                f"返航：先去提前点 ({goal_pose.pose.position.x:.2f}, "
-                f"{goal_pose.pose.position.y:.2f})，再倒车 0.30 m 回起点")
+            yaw = 0.0   # 返航点，默认朝 +x
         elif self.current_task_name == '石桥村':
-            # 石桥村倒车入库：先到中心点前方 0.20 m 的预瞄点，再倒车进中心。
-            yaw = SHIQIAO_APPROACH_YAW
-            self.reverse_goal = (x, y)
-            self.reverse_approach_yaw = yaw
-            goal_pose.pose.position.x = x + SHIQIAO_REVERSE_PRE_OFFSET * math.cos(yaw)
-            goal_pose.pose.position.y = y + SHIQIAO_REVERSE_PRE_OFFSET * math.sin(yaw)
-            self.reverse_pre_goal = (goal_pose.pose.position.x, goal_pose.pose.position.y)
-            self.get_logger().info(
-                f"石桥村：先去提前点 ({goal_pose.pose.position.x:.2f}, "
-                f"{goal_pose.pose.position.y:.2f})，再倒车 0.20 m 进中心点")
+            # 石桥村固定朝向：车头朝 +y（即朝青山村方向）
+            yaw = math.pi / 2.0
+        elif self.current_task_name == '青山村':
+            # 青山村固定朝向：车头朝 -y（即朝石桥村方向）
+            yaw = -math.pi / 2.0
         else:
             # 自定义点：车头朝向目标点的方向
             pose = self.get_current_pose()
@@ -775,7 +628,6 @@ class GmCommNode(Node):
         # 转换为四元数
         goal_pose.pose.orientation.z = math.sin(yaw / 2)
         goal_pose.pose.orientation.w = math.cos(yaw / 2)
-        self.active_goal_pose = goal_pose
 
         # 发送导航目标
         self.navigator.goToPose(goal_pose)
@@ -796,276 +648,34 @@ class GmCommNode(Node):
         self.nav_monitor_timer = self.create_timer(0.1, self.check_nav_status)
         self.get_logger().info("启动导航状态监控")
 
-    def _retry_navigation(self, reason):
-        """导航失败时保留原目标并重试；只在当前 GM 节点内重发任务。"""
-        if (not self.navigating or self.active_goal_pose is None or
-                self.nav_retry_count >= self.nav_max_retries):
-            return False
-        if not self.tf_available():
-            self.get_logger().error("定位 TF 不可用，停止导航重试")
-            return False
-        self.nav_retry_count += 1
-        if self.nav_monitor_timer and not self.nav_monitor_timer.is_canceled():
-            self.nav_monitor_timer.cancel()
-        try:
-            self.navigator.cancelTask()
-        except Exception as e:
-            self.get_logger().warning(f"取消失败任务时异常: {e}")
-        self.get_logger().warning(
-            f"导航失败（{reason}），{self.nav_retry_delay_sec:.1f}s 后重试 "
-            f"{self.nav_retry_count}/{self.nav_max_retries}，目标保持不变")
-        if self.retry_timer is not None and not self.retry_timer.is_canceled():
-            self.retry_timer.cancel()
-        self.retry_timer = self.create_timer(self.nav_retry_delay_sec, self._do_retry)
-        return True
-
-    def _do_retry(self):
-        if self.retry_timer is not None and not self.retry_timer.is_canceled():
-            self.retry_timer.cancel()
-        if not self.navigating or self.active_goal_pose is None:
-            return
-        self.reverse_aligned = False
-        self.reverse_align_ok_count = 0
-        self.reverse_elapsed = 0.0
-        self.reverse_align_elapsed = 0.0
-        self.get_logger().info(
-            f"重新下发导航任务，目标=({self.active_goal_pose.pose.position.x:.2f}, "
-            f"{self.active_goal_pose.pose.position.y:.2f})")
-        self.navigator.goToPose(self.active_goal_pose)
-        self.start_nav_monitoring()
-
     def check_nav_status(self):
-        """检查导航状态（非阻塞, 100ms 周期）
-
-        反馈日志节流到 1Hz: 该回调每 100ms 执行一次, 若每次都打印会形成
-        10 条/秒的日志洪泛, 在车载 ARM 板上带来明显的格式化与终端 I/O 负担。
-        到达/失败判定与状态上报不受节流影响, 仍按 100ms 周期执行。
-        """
-        # 预瞄点不必等 Nav2 精确收敛：进入 15cm 即取消第一段导航并倒车。
-        if self.reverse_goal is not None and not self.reversing and self.reverse_pre_goal is not None:
-            pose_now = self.get_current_pose()
-            if pose_now is not None:
-                gx, gy = self.reverse_pre_goal
-                pre_distance = math.hypot(pose_now[0] - gx, pose_now[1] - gy)
-                dx = pose_now[0] - gx
-                dy = pose_now[1] - gy
-                ay = self.reverse_approach_yaw or 0.0
-                pre_lateral = abs(-dx * math.sin(ay) + dy * math.cos(ay))
-                # 石桥村保持原行为；返回 P 点必须更贴近预瞄中心线再倒车。
-                home_ready = (self.reverse_goal != POINT_HOME or
-                              (pre_distance <= 0.08 and pre_lateral <= 0.03))
-                if pre_distance <= REVERSE_TRIGGER_RADIUS and home_ready:
-                    self.get_logger().info(
-                        f"距预瞄点 {pre_distance:.3f} m，提前结束第一段导航并开始倒车")
-                    try:
-                        self.navigator.cancelTask()
-                    except Exception as e:
-                        self.get_logger().warning(f"取消第一段导航异常: {e}")
-                    self.start_reversing()
-                    return
-
+        """检查导航状态（非阻塞）"""
         if not self.navigator.isTaskComplete():
             # 获取并处理导航反馈
             feedback = self.navigator.getFeedback()
             if feedback and hasattr(feedback, 'distance_remaining'):
-                self.get_logger().info(
-                    f"剩余距离: {feedback.distance_remaining:.2f}米",
-                    throttle_duration_sec=1.0)
+                self.get_logger().info(f"剩余距离: {feedback.distance_remaining:.2f}米")
             return
 
         # 导航完成
         result = self.navigator.getResult()
         self.get_logger().info(f"导航结果: {result}")
 
-        nav_ok = TaskResult is None or result == TaskResult.SUCCEEDED
-        if not nav_ok and self.active_goal_pose is not None:
-            pose_now = self.get_current_pose()
-            if pose_now is not None:
-                gp = self.active_goal_pose.pose.position
-                active_distance = math.hypot(pose_now[0] - gp.x, pose_now[1] - gp.y)
-                if active_distance <= 0.08:
-                    nav_ok = True
-                    self.get_logger().warning(
-                        f"Nav2 任务失败，但距目标仅 {active_distance:.3f} m，按到达处理")
-        if self.reverse_goal is not None:
-            pose = self.get_current_pose()
-            pre_ok = False
-            pre_distance = float('inf')
-            if pose is not None and self.reverse_pre_goal is not None:
-                gx, gy = self.reverse_pre_goal
-                pre_distance = math.hypot(pose[0] - gx, pose[1] - gy)
-                dx = pose[0] - gx
-                dy = pose[1] - gy
-                ay = self.reverse_approach_yaw or 0.0
-                pre_lateral = abs(-dx * math.sin(ay) + dy * math.cos(ay))
-                if self.reverse_goal == POINT_HOME:
-                    pre_ok = pre_distance <= 0.08 and pre_lateral <= 0.03
-                else:
-                    pre_ok = pre_distance <= 0.15
-            if nav_ok or pre_ok:
-                if not nav_ok:
-                    self.get_logger().warning(
-                        f"Nav2 未报成功，但距预瞄点仅 {pre_distance:.3f} m，继续倒车流程")
-                self.get_logger().info(
-                    f"已到预瞄点附近（误差 {pre_distance:.3f} m），开始摆正并倒车")
-                self.start_reversing()
-            else:
-                if self._retry_navigation(f"预瞄点误差 {pre_distance:.3f} m"):
-                    return
-                self.get_logger().warning(
-                    f"未到达预瞄点（误差 {pre_distance:.3f} m），重试已用尽")
-                self.reverse_goal = None
-                self._finish_navigation()
-                self.set_status(DEV_STATUS_IDLE, ERR_OTHER)
-            return
-        if nav_ok:
+        if TaskResult is None or result == TaskResult.SUCCEEDED:
             self.nav_completed = True
             # 按出发时判定的任务点名称播报 (判定半径 8cm, 用目标点名称更可靠)
-            if self.current_task_name == '石桥村':
+            if self.current_task_name == '青山村':
+                self.send_voice_command(0x00, 0x05)  # 语音播报：青山村
+                self.get_logger().info("语音播报：青山村")
+            elif self.current_task_name == '石桥村':
                 self.send_voice_command(0x00, 0x06)  # 语音播报：石桥村
                 self.get_logger().info("语音播报：石桥村")
             else:
                 self.get_logger().info("到达，无语音播报")
         else:
-            if self._retry_navigation(str(result)):
-                return
-            self.get_logger().warning("导航未成功且重试已用尽，不播报到达")
+            self.get_logger().warning("导航未成功，不播报到达")
         self._finish_navigation()
-        # 如实上报: 导航失败时携带错误码(其他); 成功则清除错误码
-        # (若当前处于故障态, set_status 不会覆盖故障状态)
-        self.set_status(DEV_STATUS_IDLE, 0 if nav_ok else ERR_OTHER)
-
-    def start_reversing(self):
-        """采用 Nav2 预瞄点姿态，并转换为 odom 目标朝向。"""
-        if self.nav_monitor_timer and not self.nav_monitor_timer.is_canceled():
-            self.nav_monitor_timer.cancel()
-        self.reversing = True
-        self.reverse_aligned = False
-        self.reverse_align_ok_count = 0
-        self.reverse_elapsed = 0.0
-        odom = self.get_odom_pose()
-        map_pose = self.get_current_pose()
-        if odom is None:
-            self.get_logger().error("odom_combined 不可用，无法倒车")
-            self._stop_reverse()
-            self.set_status(DEV_STATUS_IDLE, ERR_OTHER)
-            return
-        approach_yaw = self.reverse_approach_yaw
-        # 车体/odom 自身坐标系就是基准，不再经过 map yaw 二次换算。
-        self.reverse_odom_target_yaw = approach_yaw if approach_yaw is not None else odom[2]
-        if map_pose is not None and self.reverse_goal is not None:
-            distance = math.hypot(self.reverse_goal[0] - map_pose[0],
-                                  self.reverse_goal[1] - map_pose[1])
-        else:
-            distance = (SHIQIAO_REVERSE_PRE_OFFSET if self.current_task_name == '石桥村'
-                        else REVERSE_PRE_OFFSET)
-        if self.current_task_name == '石桥村':
-            distance += 0.05
-        elif self.reverse_goal == POINT_HOME:
-            distance = max(0.0, distance - 0.10)
-        self.reverse_target_distance = distance
-        self.reverse_start_pose = map_pose
-        self.get_logger().info(
-            f"采用 Nav2 预瞄姿态，odom目标车头角={self.reverse_odom_target_yaw:.3f}rad "
-            f"目标倒车距离={self.reverse_target_distance:.3f}m")
-        if self.reverse_timer is None or self.reverse_timer.is_canceled():
-            self.reverse_timer = self.create_timer(0.05, self.reverse_control)
-
-    def _stop_reverse(self):
-        """停止倒车并持续发送零速度。"""
-        if self.cmd_vel_pub is not None:
-            self.cmd_vel_pub.publish(Twist())
-        if self.reverse_timer and not self.reverse_timer.is_canceled():
-            self.reverse_timer.cancel()
-        self.reversing = False
-        self.reverse_aligned = False
-        self.reverse_align_ok_count = 0
-        self.reverse_line_yaw = None
-        self.reverse_odom_start = None
-        self.reverse_odom_yaw_start = 0.0
-        self.reverse_odom_target_yaw = 0.0
-        self.reverse_target_distance = 0.0
-
-    def reverse_control(self):
-        """所有摆正与倒车都只使用 odom_combined。"""
-        if not self.reversing or self.reverse_goal is None:
-            return
-        twist = Twist()
-        odom = self.get_odom_pose()
-        if odom is None:
-            self.cmd_vel_pub.publish(twist)
-            return
-
-        if not self.reverse_aligned:
-            err = math.atan2(math.sin(self.reverse_odom_target_yaw - odom[2]),
-                             math.cos(self.reverse_odom_target_yaw - odom[2]))
-            if abs(err) <= 0.087:
-                self.reverse_align_ok_count += 1
-                twist.angular.z = 0.0
-                if self.reverse_align_ok_count >= 3:
-                    self.reverse_odom_start = odom
-                    self.reverse_odom_yaw_start = odom[2]
-                    self.reverse_aligned = True
-                    self.reverse_elapsed = 0.0
-                    self.get_logger().info(
-                        f"odom车头已稳定摆正 yaw={odom[2]:.3f}rad，开始直线倒车")
-            else:
-                self.reverse_align_ok_count = 0
-                twist.angular.z = max(-0.30, min(0.30, 0.7 * err))
-            self.cmd_vel_pub.publish(twist)
-            return
-
-        dx = odom[0] - self.reverse_odom_start[0]
-        dy = odom[1] - self.reverse_odom_start[1]
-        c = math.cos(self.reverse_odom_yaw_start)
-        sn = math.sin(self.reverse_odom_yaw_start)
-        along = dx * c + dy * sn
-        lateral_signed = -dx * sn + dy * c
-        lateral = abs(lateral_signed)
-        if along > 0.03:
-            self.get_logger().error(
-                f"里程计检测到前进方向错误 along={along:.3f}m，安全停车")
-            self._stop_reverse()
-            self.reverse_goal = None
-            self._finish_navigation()
-            self.set_status(DEV_STATUS_IDLE, ERR_OTHER)
-            return
-        if lateral > 0.15:
-            self.get_logger().error(
-                f"里程计检测到倒车横向偏离 {lateral:.3f}m，安全停车")
-            self._stop_reverse()
-            self.reverse_goal = None
-            self._finish_navigation()
-            self.set_status(DEV_STATUS_IDLE, ERR_OTHER)
-            return
-        travelled = max(0.0, -along)
-        remaining = max(0.0, self.reverse_target_distance - travelled)
-        self.reverse_elapsed += 0.05
-        if remaining <= 0.025 or self.reverse_elapsed >= 10.0:
-            self._stop_reverse()
-            self.nav_completed = True
-            if self.current_task_name == '石桥村':
-                self.send_voice_command(0x00, 0x06)
-            self.get_logger().info(
-                f"odom直线倒车完成，目标距离={self.reverse_target_distance:.3f}m "
-                f"实际位移={travelled:.3f}m 横向偏差={lateral:.3f}m "
-                f"用时={self.reverse_elapsed:.1f}s")
-            self.reverse_goal = None
-            self._finish_navigation()
-            self.set_status(DEV_STATUS_IDLE, 0)
-            return
-        # 小幅闭环修正左右轮速差，不影响按 odom 距离停车。
-        yaw_err = math.atan2(math.sin(self.reverse_odom_yaw_start - odom[2]),
-                             math.cos(self.reverse_odom_yaw_start - odom[2]))
-        if abs(yaw_err) > 0.35:
-            twist.linear.x = 0.0
-            twist.angular.z = max(-0.25, min(0.25, 0.7 * yaw_err - 0.8 * lateral_signed))
-        else:
-            speed = 0.12 if remaining > 0.15 else 0.06
-            twist.linear.x = -speed if abs(yaw_err) < 0.08 else -min(speed, 0.05)
-            steering = 0.7 * yaw_err - 0.8 * lateral_signed
-            twist.angular.z = max(-0.15, min(0.15, steering))
-        self.cmd_vel_pub.publish(twist)
+        self.set_status(DEV_STATUS_IDLE)
 
     def _finish_navigation(self):
         """导航收尾：停止状态监控与位置发布"""
@@ -1083,18 +693,6 @@ class GmCommNode(Node):
                     f"距离={math.hypot(pose[0]-gx, pose[1]-gy):.3f}m "
                     f"yaw={math.degrees(pose[2]):.1f}deg")
         self.nav_completed = False
-        if self.retry_timer is not None and not self.retry_timer.is_canceled():
-            self.retry_timer.cancel()
-        self.active_goal_pose = None
-        self.nav_retry_count = 0
-        self.reverse_goal = None
-        self.reverse_approach_yaw = None
-        self.reverse_pre_goal = None
-        self.reverse_odom_start = None
-        self.reverse_odom_yaw_start = 0.0
-        self.reverse_odom_target_yaw = 0.0
-        self.reverse_target_distance = 0.0
-        self.reverse_align_elapsed = 0.0
         self.stop_tf_publishing()
         self.navigating = False
 
@@ -1102,18 +700,12 @@ class GmCommNode(Node):
         """取消当前导航任务"""
         if self.navigating:
             self.get_logger().info("取消当前导航任务")
-            if self.retry_timer is not None and not self.retry_timer.is_canceled():
-                self.retry_timer.cancel()
-            if self.reversing:
-                self._stop_reverse()
             self.navigator.cancelTask()
             self._finish_navigation()
             self.set_status(DEV_STATUS_IDLE)
         self.nav_completed = False
 
     def destroy_node(self):
-        if self.reversing:                                   # 0. 若正在倒车先停车
-            self._stop_reverse()
         if self.navigating:                                 # 1. 停止位置发布
             self.stop_tf_publishing()
         if self.gm_link is not None:                        # 2. 停止 GM 协议链路

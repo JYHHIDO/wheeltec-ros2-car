@@ -61,7 +61,7 @@ amcl_rclcpp_node:
 bt_navigator:
   ros__parameters:
     use_sim_time: False
-    transform_tolerance: 0.1 #变换容差
+    transform_tolerance: 0.3 #0.1->0.3 放宽 bt_navigator TF 容差，消除起步 17~65ms 外推卡顿
     goal_reached_tol: 0.25 #接受姿势作为目标的容忍度(m)
     global_frame: map
     robot_base_frame: base_footprint
@@ -86,7 +86,7 @@ bt_navigator_rclcpp_node:
 controller_server:
   ros__parameters:
     use_sim_time: False
-    controller_frequency: 10.0           #运行控制器的频率
+    controller_frequency: 8.0            #10.0->8.0 留足 125ms 单帧算力裕量，消除树莓派掉频
     # min_x_velocity_threshold: 0.001      #最小 x 速度阈值
     # min_y_velocity_threshold: 0.5        #最小 y 速度阈值
     # min_theta_velocity_threshold: 0.001  #最小速度阈值
@@ -125,7 +125,7 @@ controller_server:
     
       time_steps: 24    #候选轨迹中的时间步长（点）数（缩短前瞻并降低树莓派算力负担）
       model_dt: 0.1    #每个时间步长的时间步长的长度dt（以秒为单位）是预测范围
-      batch_size: 600   #降低采样数以稳定 10Hz 控制循环，减少掉频
+      batch_size: 800   #8Hz 下恢复 800 采样数，提升路径与避障规划稳定性
       vx_std: 0.15      #Vx 的抽样标准差
       vy_std: 0.08      #Vy 的抽样标准差（Omni 麦轮全向横移）
       wz_std: 0.25      #Wz（角速度）的抽样标准差
@@ -176,7 +176,7 @@ controller_server:
         consider_footprint: true #是否使用点成本（如果机器人是圆形的或者计算能力低）或计算 SE2 足迹成本
         collision_cost: 10000.0 #应用于轨迹中真实碰撞的成本。
         collision_margin_distance: 0.03 #窄桥通道裕量调整为 3cm，避免误判全碰撞
-        near_goal_distance: 0.15 #0.4->0.15 仅在15cm内放宽优先避障，避免40cm外硬怼传送带铝柱/机械臂
+        near_goal_distance: 0.28 #0.15->0.28 折中值：兼顾不提前怼柱与不在 0.42~0.25m 村口锁死
         cost_scaling_factor: 8.0
         inflation_radius: 0.25   #与 local_costmap 膨胀层保持一致
 
@@ -394,10 +394,10 @@ velocity_smoother:
     smoothing_frequency: 20.0
     scale_velocities: false
     feedback: "OPEN_LOOP"
-    max_velocity: [0.20, 0.0, 1.80]
-    min_velocity: [-0.10, 0.0, -1.80]
-    max_accel: [1.00, 0.12, 3.50]
-    max_decel: [-1.00, -0.12, -3.50]
+    max_velocity: [0.20, 0.12, 1.80]   #放通麦轮横移 vy=0.12，修复 velocity_smoother 截断 Omni 横移的 Bug
+    min_velocity: [-0.10, -0.12, -1.80]
+    max_accel: [1.00, 0.80, 3.50]
+    max_decel: [-1.00, -0.80, -3.50]
     odom_duration: 0.1
     deadband_velocity: [0.0, 0.0, 0.0]
     velocity_timeout: 1.0

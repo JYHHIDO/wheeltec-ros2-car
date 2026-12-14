@@ -1,6 +1,18 @@
 # 大图切换修改日志
 
-- **记录时间**：2026-12-11
+> **⭐ 当前着重标注 · 黄金验收里程碑版本：`v2.4-GOLDEN-bigmap-verified`（2026-12-14 实车闭环通过）**
+> - **实测表现**：`P ↔ 石桥村` 连跑 3 段（去程 24.4s → 返航 18.0s 误差仅 **7.9 cm / 0.3°** → 再次去程 ~20s）全部一次成功，**0 次 `Failed to make progress`、0 次掉线、无推障/无擦碰**。
+> - **核心组件 MD5**：
+>   - `gm_comm_node.py`：`76424e9b41d42c9d028a4e8a52ab70e6`（`bigmap-recommended`）
+>   - `param_mini_mec.yaml`：`8bc960418d87bc66a189655c50b346fa`（纯 `DiffDrive` + 8Hz/`0.125s` + `obstacle_min_range: 0.15` + costmap `transform_tolerance: 0.3`）
+>   - `wheeltec_param.yaml`：`ad1964428c0b92599a48ffe9d378b769`（车尾 4 窄扇区 42° 精准自遮挡屏蔽）
+>   - `WHEELTEC.pgm`：`b4f6317943bea9d81b7b82e139ee1d89`（2026-12-14 11:33 实景验收地图）
+> - **三重完整备份**：
+>   1. **小车本地黄金快照 + 一键还原脚本**：`/home/wheeltec/GOLDEN_BACKUP_20261214_bigmap_v24_verified/`（另存 `.tar.gz`；执行 `/home/wheeltec/GOLDEN_BACKUP_20261214_bigmap_v24_verified/RESTORE_GOLDEN.sh` 即可一键完整复原）
+>   2. **本机电脑归档**：`/home/kekeke/桌面/大图小车/黄金版本备份_v2.4_20261214/`（含完整快照压缩包与黄金地图可视化 PNG）
+>   3. **GitHub 远端黄金 Tag**：分支 `bigmap-recommended`、Tag **`v2.4-GOLDEN-bigmap-verified`**
+
+- **记录时间**：2026-12-11 ~ 2026-12-14
 - **小车主机**：`wheeltec@192.168.5.200`（Docker 容器 `ros2`，车型 `mini_mec`）
 - **Git 仓库**：`/home/kekeke/桌面/Git-ROS`（远端 `https://github.com/JYHHIDO/wheeltec-ros2-car.git`）
 - **上位机终端目录**：`/home/kekeke/桌面/大图小车/zhongduan`（2.5m × 2.5m 大图版）
@@ -188,6 +200,22 @@ ssh -t wheeltec@192.168.5.200 "/home/wheeltec/run_gm_logged.sh"
      - `/local_costmap/costmap` 车体周边无任何虚假自遮挡致命格。
    - **快速回滚至 v2.3**：
      `cp -a /home/wheeltec/backup_wheeltec_param_20261214_v23.yaml /home/wheeltec/wheeltec_ros2/src/turn_on_wheeltec_robot/config/wheeltec_param.yaml && cp -a /home/wheeltec/backup_param_mini_mec_20261214_v23.yaml /home/wheeltec/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml`
+
+10. **⭐ 实车闭环验收通过 & 黄金里程碑备份（2026-12-14 11:46，Tag `v2.4-GOLDEN-bigmap-verified`）**
+    - **实测日志**（`/home/wheeltec/drive_logs/recommended/`：`nav2_20261214_113354.log`、`gm_20261214_113415.log`、`gm_20261214_113755.log`）：
+      - 11:33 保存新实景地图 `WHEELTEC.pgm`（MD5 `b4f6317943bea9d81b7b82e139ee1d89`）；
+      - 去程 1（石桥村 `1.67, -0.98`）：24.4s `SUCCEEDED` + 语音播报，零擦碰；
+      - 返航（基站 `P 0.0, 0.0`）：**18.0s** `SUCCEEDED`，实际 `(0.078, 0.007)`，距离偏差 **0.079m**、航向偏差 **0.3°**；
+      - 去程 2（石桥村 `1.67, -0.98`）：~20s 再次顺畅到位；
+      - 三段合计：`Failed to make progress = 0`、`Control loop missed = 5`、`设备离线 = 0`。
+    - **三重备份落地**：
+      - 小车本地：`/home/wheeltec/GOLDEN_BACKUP_20261214_bigmap_v24_verified/` + `RESTORE_GOLDEN.sh` + `.tar.gz`；
+      - 本机电脑：`/home/kekeke/桌面/大图小车/黄金版本备份_v2.4_20261214/`；
+      - GitHub 远端：Tag **`v2.4-GOLDEN-bigmap-verified`**（分支 `bigmap-recommended`）。
+    - **后续可选精细化优化记录（当前不改动黄金版，留作后续进阶参考）**：
+      1. 进石桥村最后 5 秒对齐 `yaw=90°` 时偶有轻微顿挫（`RotationShimController detected collision: 66`），后续若要更丝滑可将 `simulate_ahead_time: 1.0 → 0.5`；
+      2. 日志中仍有 19 次十几毫秒的 `Extrapolation Error`，不影响运行，属日志净化项；
+      3. 日志脚本可改用 `script -q -f` 分配 PTY 以消除最后几行偶发缓冲截断。
 
 ---
 

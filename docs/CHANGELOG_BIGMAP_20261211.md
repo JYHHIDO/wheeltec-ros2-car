@@ -145,10 +145,11 @@ ssh -t wheeltec@192.168.5.200 "/home/wheeltec/run_gm_logged.sh"
      2. `near_goal_distance: 0.15` 过严，叠加村口障碍在 `0.42~0.25m` 锁死 160 秒；
      3. `controller_frequency: 10.0` + `bt_navigator.transform_tolerance: 0.1` 导致起步阶段 35 次 TF 外推与 147 次控制掉频。
    - **v2.1 参数备份（小车）**：`/home/wheeltec/backup_param_mini_mec_20261213_v21.yaml`（MD5 `7073b1a59503b43cb53c84da3655148d`）。
-   - **本次 `param_mini_mec.yaml` 修复（新 MD5：`1967c26f04c59914f4ee75b1b0f018cf`）**：
+   - **本次 `param_mini_mec.yaml` 修复（MD5：`8e3fc7e5b5e4ee4cdb2a314297618bd9`，Tag `v2.2.1-bigmap-recommended-omni-fix`）**：
      - `velocity_smoother`: `max_velocity: [0.20, 0.12, 1.80]`、`min_velocity: [-0.10, -0.12, -1.80]`、`max_accel: [1.00, 0.80, 3.50]`、`max_decel: [-1.00, -0.80, -3.50]`
      - `ObstaclesCritic.near_goal_distance`: `0.15 → 0.28`
      - `controller_server.controller_frequency`: `10.0 → 8.0`
+     - `FollowPath.model_dt`: `0.1 → 0.125`（Nav2 MPPI 强制要求 `model_dt >= 1 / controller_frequency`）
      - `FollowPath.batch_size`: `600 → 800`
      - `bt_navigator.transform_tolerance`: `0.1 → 0.3`
    - **快速回滚至 v2.1 参数**：

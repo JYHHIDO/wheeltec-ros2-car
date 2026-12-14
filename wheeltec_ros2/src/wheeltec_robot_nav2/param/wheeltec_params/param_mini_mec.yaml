@@ -127,15 +127,15 @@ controller_server:
       model_dt: 0.125  #必须 >= 1/controller_frequency (1/8.0=0.125s)
       batch_size: 800   #8Hz 下恢复 800 采样数，提升路径与避障规划稳定性
       vx_std: 0.15      #Vx 的抽样标准差
-      vy_std: 0.08      #Vy 的抽样标准差（Omni 麦轮全向横移）
+      vy_std: 0.03      #与原厂 DiffDrive 一致（DiffDrive 模型不使用 vy）
       wz_std: 0.25      #Wz（角速度）的抽样标准差
       vx_max: 0.20 #兼顾制动距离      #目标最大前进速度（米/秒）
       vx_min: -0.10 #允许窄小场地低速倒车，但限制在 0.10m/s     #目标最大反向速度（米/秒）
-      vy_max: 0.12      #启用麦轮低速横移，提升桥口窄通道通过与脱困能力
+      vy_max: 0.0       #DiffDrive 差速模式：禁止横移，先转向再直行
       wz_max: 1.80 #进一步降低转弯幅度      #最大旋转速度（弧度/秒）
       ax_max: 0.80 #1.5
       ax_min: -0.80  #-1.5
-      ay_max: 0.80
+      ay_max: 0.0
       # az_max 在 Humble MPPI 中未声明，使用 max_angular_accel 控制最大角加速度
       iteration_count: 1 #迭代次数
       prune_distance: 1.5 #路径上距离机器人最近点的距离（米）
@@ -143,7 +143,7 @@ controller_server:
       transform_tolerance: 0.3 #放宽 TF 容差，消除 5~7ms 外推报错
       temperature: 0.3 #根据成本选择轨迹，0表示使用成本最佳的控制，巨大的值将导致仅取所有轨迹的平均值而不考虑成本。
       gamma: 0.015 #平滑度（高）和低能耗（低）之间的权衡,保持默认值
-      motion_model: "Omni" #麦轮全向运动模型，允许低速横移避障与过桥对准
+      motion_model: "DiffDrive" #统一回纯差速模型（MPPI与velocity_smoother一致，避免横移打滑冲出地图）
       visualize: false #是否发布调试轨迹以供可视化。
       TrajectoryVisualizer: #轨迹可视化
         trajectory_step: 5 #轨迹之间的步骤可视化以对候选轨迹池进行下采样
@@ -394,10 +394,10 @@ velocity_smoother:
     smoothing_frequency: 20.0
     scale_velocities: false
     feedback: "OPEN_LOOP"
-    max_velocity: [0.20, 0.12, 1.80]   #放通麦轮横移 vy=0.12，修复 velocity_smoother 截断 Omni 横移的 Bug
-    min_velocity: [-0.10, -0.12, -1.80]
-    max_accel: [1.00, 0.80, 3.50]
-    max_decel: [-1.00, -0.80, -3.50]
+    max_velocity: [0.20, 0.0, 1.80]    #DiffDrive 差速模式：锁死 vy=0.0
+    min_velocity: [-0.10, 0.0, -1.80]
+    max_accel: [1.00, 0.12, 3.50]
+    max_decel: [-1.00, -0.12, -3.50]
     odom_duration: 0.1
     deadband_velocity: [0.0, 0.0, 0.0]
     velocity_timeout: 1.0

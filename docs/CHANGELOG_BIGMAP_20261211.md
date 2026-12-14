@@ -155,6 +155,18 @@ ssh -t wheeltec@192.168.5.200 "/home/wheeltec/run_gm_logged.sh"
    - **快速回滚至 v2.1 参数**：
      `cp -a /home/wheeltec/backup_param_mini_mec_20261213_v21.yaml /home/wheeltec/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml`
 
+8. **统一回纯差速 `DiffDrive` 运动模型 & 同步 12-14 新地图（2026-12-14 10:48，Tag `v2.3-bigmap-recommended-diffdrive`）**
+   - **实测现象（2026-12-14 10:35）**：放通 `velocity_smoother` 麦轮横移 `vy=±0.12` 后，小车在光滑塑料地图垫上横向打滑偏航，EKF 融合失真的编码器 `y_vel` 导致定位飘移冲出地图。
+   - **v2.2.1 参数备份（小车）**：`/home/wheeltec/backup_param_mini_mec_20261214_v221.yaml`（MD5 `8e3fc7e5b5e4ee4cdb2a314297618bd9`）。
+   - **本次 `param_mini_mec.yaml` 调整（新 MD5：`45c4b451559e4b266e68a6c93c8e54b4`）**：
+     - `FollowPath.motion_model`: `"Omni" → "DiffDrive"`（MPPI 与 `velocity_smoother` 统一为纯差速，先转向再直行，彻底禁用横移）
+     - `FollowPath`: `vy_max: 0.12 → 0.0`、`vy_std: 0.08 → 0.03`、`ay_max: 0.80 → 0.0`
+     - `velocity_smoother`: `max_velocity: [0.20, 0.0, 1.80]`、`min_velocity: [-0.10, 0.0, -1.80]`、`max_accel/decel` 恢复原厂 `[1.00, 0.12, 3.50]` / `[-1.00, -0.12, -3.50]`
+     - 保留已验证有效项：`obstacle_min_range: 0.22`、`angular_dist_threshold: 0.50`、`8.0 Hz / model_dt: 0.125 / batch_size: 800`、`bt_navigator.transform_tolerance: 0.3`、`near_goal_distance: 0.28`、`xy/yaw` 容差 `0.12 / 0.20`。
+   - **地图同步**：按用户确认以当前实际场地建图为准，同步 2026-12-14 `WHEELTEC.pgm`（MD5 `5a9f9c4bac0a4ac1f792b0caa48b57b8`）与 `WHEELTEC.yaml` 至 `bigmap-recommended` 分支（12-11 历史地图仍完整保留在 `v2.0`~`v2.2.1` 标签中）。
+   - **快速回滚至 v2.2.1 参数**：
+     `cp -a /home/wheeltec/backup_param_mini_mec_20261214_v221.yaml /home/wheeltec/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml`
+
 ---
 
 ## 六、快速切换 / 回滚指令

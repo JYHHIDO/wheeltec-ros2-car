@@ -227,6 +227,22 @@ ssh -t wheeltec@192.168.5.200 "/home/wheeltec/run_gm_logged.sh"
       2. **升级 `/home/wheeltec/run_nav2_logged.sh`（MD5 `089414da8f95277af45dea3eb1ef52c9`）**：原脚本备份至 `/home/wheeltec/backup_run_nav2_logged_20261214_v24.sh`；新增启动前防呆，自动检测并清理残留的 `wheeltec_keyboard`、`slam_gmapping`、`slam_toolbox`、`cartographer_node` 及上次未退干净的 `wheeltec_nav2`/`component_container_isolated` 进程；同时加固退出 `cleanup` 防止容器进程死锁残留；
       3. **停止并禁用崩溃循环的 `todeskd.service`**：执行 `sudo systemctl disable --now todeskd.service`（状态 `disabled / inactive`，重启后亦不会再崩；后续如需启用可运行 `sudo systemctl enable --now todeskd.service`）。
 
+12. **`v2.5` 小场地 MPPI 循迹防穿墙与规划容差收紧（2026-12-14 19:24，Tag `v2.5-bigmap-mppi-path-follow`）**
+    - **实测根因（`gm_20261214_181417.log` + `nav2_20261214_181355.log`）**：
+      1. 启动防呆成功自动清理残留 `wheeltec_keyboard`，过桥阶段 8 秒丝滑通过；
+      2. 但在石桥村左侧围栏外侧，因原厂大场地 MPPI 参数 `PathFollowCritic.threshold_to_consider: 1.4`、`PathAlign/PathAngle: 0.5` 过早关闭路径跟随，而 `GoalCritic`（`2.0m` / 权重 `20.0`）直线穿墙拉扯，叠加 `ObstaclesCritic.near_goal_distance: 0.28` 放松避障，小车顶在围栏外侧 `(1.428, -0.975)`（距围栏墙仅 `5 cm`）持续 53 秒并顶掉障碍物；
+      3. `planner_server.GridBased.tolerance: 0.5` 将路径终点误截断吸附在围栏外侧（距目标 `0.242m < 0.50m`），导致误报 `SUCCEEDED` 且车卡进静态地图墙致命区，后续青山村与返航连续报错 78 次 `GridBased: failed to create plan`。
+    - **v2.4 参数备份（小车）**：`/home/wheeltec/backup_param_mini_mec_20261214_v24.yaml`（MD5 `8bc960418d87bc66a189655c50b346fa`，黄金备份目录与 `v2.4-GOLDEN-bigmap-verified` 标签完全不动）。
+    - **本次 `param_mini_mec.yaml` 调优（新 MD5：`27a5360d63432c617de1a6968632c142`）**：
+      - `FollowPath.PathFollowCritic.threshold_to_consider`: `1.4 → 0.25`
+      - `FollowPath.PathAlignCritic.threshold_to_consider`: `0.5 → 0.25`
+      - `FollowPath.PathAngleCritic.threshold_to_consider`: `0.5 → 0.25`
+      - `FollowPath.GoalCritic.threshold_to_consider`: `2.0 → 0.35`，`cost_weight`: `20.0 → 10.0`
+      - `FollowPath.ObstaclesCritic.near_goal_distance`: `0.28 → 0.15`
+      - `planner_server.GridBased.tolerance`: `0.5 → 0.15`
+    - **快速回滚至 v2.4 黄金参数**：
+      `cp -a /home/wheeltec/backup_param_mini_mec_20261214_v24.yaml /home/wheeltec/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml`
+
 ---
 
 ## 六、快速切换 / 回滚指令

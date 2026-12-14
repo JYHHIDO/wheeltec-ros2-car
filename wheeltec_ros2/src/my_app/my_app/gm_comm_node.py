@@ -90,7 +90,8 @@ POINT_RADIUS = 0.08              # 任务点判定半径（米，8cm）
 
 # 倒车入库参数（仅在 enable_reverse_parking:=true 时启用）：
 # 先到目标/返航点正前方 offset 处的提前点，再直线倒车进入中心。
-REVERSE_PRE_OFFSET = 0.30
+REVERSE_PRE_OFFSET = 0.35
+HOME_REVERSE_PRE_Y = 0.04        # v2.7.1: 返航预瞄向左侧空旷(+y)偏4cm，远离右侧12cm栏杆与传送带立杆
 SHIQIAO_REVERSE_PRE_OFFSET = 0.20
 QINGSHAN_REVERSE_PRE_OFFSET = 0.20
 REVERSE_TRIGGER_RADIUS = 0.15
@@ -222,6 +223,8 @@ class GmCommNode(Node):
             self.get_parameter('enable_home_reverse_parking').value)
         self.home_reverse_pre_offset = declare_float_param(
             self, 'home_reverse_pre_offset', REVERSE_PRE_OFFSET)
+        self.home_reverse_pre_y = declare_float_param(
+            self, 'home_reverse_pre_y', HOME_REVERSE_PRE_Y)
         self._remote_enabled = not self.remote_gate   # 门控关闭时视为已放行(旧行为)
         # 浮点参数: 未传入用默认值, 传入时用传入值 (整数/浮点写法均可)
         self.map_width = declare_float_param(self, 'map_width', 2.5)         # 地图宽 (米)
@@ -289,12 +292,12 @@ class GmCommNode(Node):
 
         self.send_voice_command(0x00, 0x01)  # 发送语音指令1
         self.get_logger().info(
-            "GM 通信节点已启动 (设备ID=0x%02X, 端口=%d, 地图=%.2fx%.2fm, 偏移=(%.2f,%.2f), 村落倒车=%s, 返航倒车回P=%s@%.2fm)"
+            "GM 通信节点已启动 (设备ID=0x%02X, 端口=%d, 地图=%.2fx%.2fm, 偏移=(%.2f,%.2f), 村落倒车=%s, 返航倒车回P=%s@(%.2f,%+.2f))"
             % (self.device_id, self.gm_port, self.map_width, self.map_height,
                self.map_offset_x, self.map_offset_y,
                "开" if self.enable_reverse_parking else "关",
                "开" if (self.enable_home_reverse_parking or self.enable_reverse_parking) else "关",
-               self.home_reverse_pre_offset))
+               self.home_reverse_pre_offset, self.home_reverse_pre_y))
 
     # ------------------------------------------------------------------ #
     #  GM 协议链路
@@ -839,16 +842,16 @@ class GmCommNode(Node):
                 (self.enable_home_reverse_parking or self.enable_reverse_parking)
                 and not already_in_home)
             if use_home_reverse:
-                # v2.7 返航两段式回库：先到 P 点前方开阔缓冲点对正朝前，再笔直倒车回 P
+                # v2.7.1 返航两段式回库：先到 P 点前方开阔偏左缓冲点 (0.35, +0.04) 掉头朝前，再笔直倒车回 P
                 pre_off = self.home_reverse_pre_offset
                 self.reverse_goal = (x, y)
                 self.reverse_approach_yaw = yaw
                 goal_pose.pose.position.x = x + pre_off * math.cos(yaw)
-                goal_pose.pose.position.y = y + pre_off * math.sin(yaw)
+                goal_pose.pose.position.y = y + pre_off * math.sin(yaw) + self.home_reverse_pre_y
                 self.reverse_pre_goal = (goal_pose.pose.position.x, goal_pose.pose.position.y)
                 self.get_logger().info(
                     f"返航两段式回库：先去开阔预瞄点 ({goal_pose.pose.position.x:.2f}, "
-                    f"{goal_pose.pose.position.y:.2f}) 掉头朝前(0°)，再直线倒车回基站 P")
+                    f"{goal_pose.pose.position.y:+.2f}) 掉头朝前(0°)，再直线倒车回基站 P")
         elif self.current_task_name == '石桥村':
             # 石桥村固定朝向：车头朝 +y（即朝青山村方向）
             yaw = SHIQIAO_APPROACH_YAW
@@ -962,9 +965,9 @@ class GmCommNode(Node):
                 pre_lateral = abs(-dx * math.sin(ay) + dy * math.cos(ay))
                 yaw_err = abs(math.atan2(math.sin(pose_now[2] - ay),
                                          math.cos(pose_now[2] - ay)))
-                # 返回 P 点：让 Nav2 在开阔预瞄点完成避障转身后再接管倒车（距预瞄≤10cm、横向≤5cm、朝向≤14°）
+                # 返回 P 点：让 Nav2 在开阔预瞄点完成避障转身后再接管倒车（距预瞄≤10cm、横向≤4cm确保不偏进右侧-y、朝向≤14°）
                 home_ready = (self.reverse_goal != POINT_HOME or
-                              (pre_distance <= 0.10 and pre_lateral <= 0.05 and yaw_err <= 0.25))
+                              (pre_distance <= 0.10 and pre_lateral <= 0.04 and yaw_err <= 0.25))
                 if pre_distance <= REVERSE_TRIGGER_RADIUS and home_ready:
                     self.get_logger().info(
                         f"距预瞄点 {pre_distance:.3f} m，提前结束第一段导航并开始倒车")

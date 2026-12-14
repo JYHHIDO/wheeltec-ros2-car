@@ -297,6 +297,14 @@ ssh -t wheeltec@192.168.5.200 "/home/wheeltec/run_gm_logged.sh"
     - **快速回滚至 v2.6.1 `gm_comm_node.py`**：
       `cp -a /home/wheeltec/backup_gm_comm_node_20261214_v26.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && /home/wheeltec/build_my_app.sh`
 
+16. **`v2.7.1` 防呆脚本全量清残留 + 返航开阔预瞄点适配 `P` 点右侧 12cm 硬限制（2026-12-14 21:24，Tag `v2.7.1-bigmap-home-park-tuned`）**
+    - **`v2.7` 实测（`21:05`）排查根因**：
+      1. 用户 `21:03` 重建图未关建图终端，旧 `wheeltec_robot_node` 与旧 `ImuProcessor` 残留，导致新 `wheeltec_robot_node` 串口冲突崩溃（`exit code -6`）且双 `ImuProcessor` 同时发布引发里程计航向漂移 `-19.5°`；
+      2. `21:05` 重保存地图（`4a3fb1b3`）严重重影偏移：石桥村左墙右偏 `8 cm`（距目标 `S` 仅 `10.6 cm < 11.6 cm` 半宽，去程卡顿 2 分钟）；`P` 点右侧受场地限制仅能留 `12 cm`、后方留 `15 cm`。
+    - **本次加固与调优**：
+      - `/home/wheeltec/run_nav2_logged.sh`（MD5 `eac49d6d`）：启动前防呆与退出清理扩展覆盖建图残留的 `wheeltec_robot_node`、`ImuProcessor`、`ekf_node`、`lslidar_driver_node` 及 TF 节点，根除串口崩溃与双 IMU 冲突；
+      - `gm_comm_node.py`：返航开阔预瞄点从 `(0.30, 0.00)` 调整为 **`(0.35, +0.04)`**（前移 `5 cm`、向左侧空旷 `+y` 偏 `4 cm`，横向触发收紧至 `≤ 4 cm`），使掉头点距右侧栏杆/传送带净空 `> 31 cm`、笔直倒回 `P` 时右侧实际留出 `~16 cm`（配合车尾 `6 cm` 实时激光急停，完全适配右 `12 cm`/后 `15 cm` 实景限制）。
+
 ---
 
 ## 六、快速切换 / 回滚指令

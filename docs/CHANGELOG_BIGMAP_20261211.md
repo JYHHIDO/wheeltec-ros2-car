@@ -277,6 +277,26 @@ ssh -t wheeltec@192.168.5.200 "/home/wheeltec/run_gm_logged.sh"
       - `local_costmap.plugins` 恢复为 `["voxel_layer", "inflation_layer"]`（删除 `local_costmap.static_layer`，改回纯实时雷达观测 + 自动足迹清空；`global_costmap` 静态层保持不变）；
       - **完整保留 `v2.6` 其余全部核心改进**：无盲冲安全行为树 `navigate_to_pose_safe_no_local_clear.xml`（禁清局部代价地图、`ClearGlobal → Wait(1s) → BackUp(15cm)`）、`6 cm` 防蹭栏杆裕量（`critical_weight: 50.0`）、`simulate_ahead_time: 0.5`、`behavior_server`（`odom_combined/base_footprint`）。
 
+15. **`v2.7` 返航基站两段式开阔掉头 + 防漂移直线倒车入库 + 雷达后防撞保护（2026-12-14 21:01，Tag `v2.7-bigmap-home-reverse-park`）**
+    - **`v2.6.1` 实测分析（`gm_20261214_203914.log` + `nav2_20261214_203853.log`）**：
+      1. **去程创最快纪录**：P → 石桥村仅耗时 **`20.4s`**（`ClearLocalCostmap = 0`，`Optimizer fail = 1`），稳稳停在石桥村中轴 `(1.762, -0.879)`（距左墙 `24.1 cm`，朝向 `91.6°`，偏差仅 `1.6°`）；
+      2. **返航顺利出村与绕障，但最后在 `P` 点原地掉头撞栏杆与传送带立杆**：
+         - 一方面 `20:26` 重建的地图（MD5 `e68b45fc`）漏建了 `P` 点侧边传送带与部分桥口栏杆，且 `P` 点背后距栏杆仅 `17.7 cm`（小于小车对角线旋转半径 `19.6 cm`）；
+         - 另一方面业务要求返航回 `P` 点后必须车头朝前（`yaw = 0°`），直接在狭小 `P` 角落原地甩 `180°` 会扫飞旁边白栏杆并勾住 `2 cm` 细金属传送带立杆。
+    - **`v2.6` 代码备份（小车）**：`/home/wheeltec/backup_gm_comm_node_20261214_v26.py`（MD5 `76424e9b41d42c9d028a4e8a52ab70e6`；`v2.4` 黄金备份与标签不动）。
+    - **本次 `gm_comm_node.py` 升级（新 MD5：`dd3d93381522e1938c3d537fe355e2b1`）**：
+      - 新增独立参数 `enable_home_reverse_parking`（默认 `True`）与 `home_reverse_pre_offset`（默认 `0.30 m`），**仅对返航基站 `P` 启用两段式入库**；石桥村/青山村仍走 `enable_reverse_parking=False` 直接进村（保留 20.4s 最快表现）；
+      - **第一段（开阔处掉头）**：返航时 Nav2 全程开启 1 Hz 全局动态重规划与变道避障，先开至 `P` 点正前方 `30 cm` 的开阔缓冲点 `(0.30, 0.00)`（在 `11:33` 与 `20:26` 两张地图上四周净空分别达 `37.6 cm` / `47.6 cm`），避开后栏杆与传送带立杆轻松转正至车头朝前 `0°`；
+      - **第二段（消除航向漂移的直线倒车 + 雷达后防撞）**：
+        - 修复旧倒车逻辑直接用 `odom` 绝对角的航向漂移隐患，改为用 AMCL `map` 实时朝向差换算 `odom` 目标角，精摆正至 `±3.4°`（`0.06 rad`，含 12s 超时保护与最小起步角速度 `0.15 rad/s`）；
+        - 按 `map` 坐标计算回到 `x = 0.00` 的精确纵向倒车距离，笔直倒回 `P` 点不甩角；
+        - 新增 `/scan` 实时订阅（仅倒车阶段运行，零平时 CPU 开销），按 `mini_mec` `base_to_laser` 真实外参（`+0.0316m, yaw=-0.420rad`）监测车尾 `|by| ≤ 0.13m` 区域，若连续 ≥ 3 个有效激光点进入车尾 **`6 cm`** 内立即平稳提前刹停，杜绝倒车顶后栏杆。
+    - **实车静态验收（21:00，不发目标点、车轮零移动）**：
+      - `Nav2` 11s 激活、`gm_comm_node` v2.7 8s 就绪（确认 `村落倒车=关, 返航倒车回P=开@0.30m`）；
+      - `ros2 topic info /scan -v` 确认 `gm_comm_node` 成功挂载雷达订阅；`v2.6.1` `local_costmap` 足迹四角代价均 `< 100` 无死锁；自检后已清理全部进程。
+    - **快速回滚至 v2.6.1 `gm_comm_node.py`**：
+      `cp -a /home/wheeltec/backup_gm_comm_node_20261214_v26.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && /home/wheeltec/build_my_app.sh`
+
 ---
 
 ## 六、快速切换 / 回滚指令

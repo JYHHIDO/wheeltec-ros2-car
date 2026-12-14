@@ -24,7 +24,8 @@ PARAM_FILE="/home/wheeltec/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_
 
 docker start ros2 >/dev/null 2>&1 || true
 
-# 启动前防呆：自动检测并清理会与 Nav2 冲突的残留进程（键盘控制、建图节点、上次未退干净的 Nav2）
+# 启动前防呆(v2.7.1)：不仅清理键盘/建图/Nav2，同时清理建图 launch 连带残留的底盘/IMU/EKF/雷达/TF 进程，
+# 彻底杜绝串口冲突导致 wheeltec_robot_node 崩溃和双 ImuProcessor 互相打架漂移！
 CONFLICT_REPORT=$(docker exec ros2 bash -lc '
   patterns=(
     "[w]heeltec_keyboard"
@@ -33,12 +34,19 @@ CONFLICT_REPORT=$(docker exec ros2 bash -lc '
     "[c]artographer_node"
     "[w]heeltec_nav2\.launch\.py"
     "[c]omponent_container_isolated"
+    "[w]heeltec_robot_node"
+    "[I]muProcessor"
+    "[e]kf_node"
+    "[l]slidar_driver_node"
+    "[r]obot_state_publisher"
+    "[j]oint_state_publisher"
+    "[s]tatic_transform_publisher"
   )
   found=0
   for pat in "${patterns[@]}"; do
     if pgrep -fa "$pat" >/dev/null 2>&1; then
       found=1
-      echo "[run_nav2_logged] 检测到冲突进程，正在自动清理 ($pat):"
+      echo "[run_nav2_logged] 检测到冲突/残留进程，正在自动清理 ($pat):"
       pgrep -fa "$pat" || true
       pkill -INT -f "$pat" 2>/dev/null || true
     fi
@@ -47,7 +55,7 @@ CONFLICT_REPORT=$(docker exec ros2 bash -lc '
     sleep 2
     for pat in "${patterns[@]}"; do
       if pgrep -fa "$pat" >/dev/null 2>&1; then
-        echo "[run_nav2_logged] 冲突进程未响应 SIGINT，强制清理 ($pat)..."
+        echo "[run_nav2_logged] 进程未响应 SIGINT，强制清理 ($pat)..."
         pkill -9 -f "$pat" 2>/dev/null || true
       fi
     done
@@ -58,14 +66,20 @@ CONFLICT_REPORT=$(docker exec ros2 bash -lc '
 if [ -n "$CONFLICT_REPORT" ]; then
   echo "$CONFLICT_REPORT" | tee -a "$LOG_FILE"
 else
-  echo "[run_nav2_logged] 启动前自检通过：无残留键盘/建图/Nav2 冲突进程。" | tee -a "$LOG_FILE"
+  echo "[run_nav2_logged] 启动前自检通过：无残留键盘/建图/底盘/IMU/Nav2 冲突进程。" | tee -a "$LOG_FILE"
 fi
 
 cleanup() {
-  echo "[run_nav2_logged] 正在停止容器内 Nav2 进程..." | tee -a "$LOG_FILE"
-  docker exec ros2 bash -lc "pkill -INT -f \"[w]heeltec_nav2\.launch\.py\" || true" >/dev/null 2>&1 || true
-  sleep 2
-  docker exec ros2 bash -lc "if pgrep -f \"[c]omponent_container_isolated\" >/dev/null 2>&1; then pkill -9 -f \"[c]omponent_container_isolated\" || true; fi" >/dev/null 2>&1 || true
+  echo "[run_nav2_logged] 正在停止容器内 Nav2 及相关驱动进程..." | tee -a "$LOG_FILE"
+  docker exec ros2 bash -lc '
+    for pat in "[w]heeltec_nav2\.launch\.py" "[c]omponent_container_isolated" "[w]heeltec_robot_node" "[I]muProcessor" "[e]kf_node" "[l]slidar_driver_node"; do
+      pkill -INT -f "$pat" 2>/dev/null || true
+    done
+    sleep 2
+    for pat in "[c]omponent_container_isolated" "[w]heeltec_robot_node" "[I]muProcessor" "[e]kf_node" "[l]slidar_driver_node"; do
+      pkill -9 -f "$pat" 2>/dev/null || true
+    done
+  ' >/dev/null 2>&1 || true
 }
 trap cleanup INT TERM
 

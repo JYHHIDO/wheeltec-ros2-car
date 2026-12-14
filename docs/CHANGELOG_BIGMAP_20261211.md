@@ -167,6 +167,28 @@ ssh -t wheeltec@192.168.5.200 "/home/wheeltec/run_gm_logged.sh"
    - **快速回滚至 v2.2.1 参数**：
      `cp -a /home/wheeltec/backup_param_mini_mec_20261214_v221.yaml /home/wheeltec/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml`
 
+9. **雷达车尾 4 窄扇区精准屏蔽 + 车头盲区缩回 `0.15m` + Costmap TF 容差补齐（2026-12-14 11:18，Tag `v2.4-bigmap-recommended-lidar-mask`）**
+   - **背景（10:53 实测视频）**：`v2.3` 的 `DiffDrive + 8Hz` 已将 `Control loop missed` 从 147~258 次压到 1 次、`Failed to make progress` 从 31 次降为 0 次；但因 `obstacle_min_range: 0.22` 在 360° 全局生效，车头前沿（距雷达 10.8cm）前方存在 ~11cm 盲区，凑近轻质白色纸箱后将其顶入盲区隐身推走。
+   - **实机 360° 逐度激光扫描测定**：
+     - 车头前半球 180° 内 **0 个自遮挡点**；
+     - 全部车体中层立柱/红黑线束自遮挡集中于车尾后方 4 个极窄扇区（驱动 `azimuth`：`132~136°`、`159~168°`、`183~185°`、`215~220°`）。
+   - **备份留档（小车）**：
+     - `/home/wheeltec/backup_wheeltec_param_20261214_v23.yaml`
+     - `/home/wheeltec/backup_param_mini_mec_20261214_v23.yaml`（MD5 `45c4b451...`）
+   - **本次改动**：
+     - `wheeltec_param.yaml`（新 MD5：`ad1964428c0b92599a48ffe9d378b769`）：
+       - `x10.angle_disable_min: [12900, 15600, 18000, 21300]`
+       - `x10.angle_disable_max: [13900, 17100, 18800, 22200]`（共仅屏蔽车尾 42°，保留 88.4% 视野）
+     - `param_mini_mec.yaml`（新 MD5：`8bc960418d87bc66a189655c50b346fa`）：
+       - `local_costmap` & `global_costmap`：`obstacle_min_range: 0.22 → 0.15`（与雷达硬件 `min_range` 对齐，车头前 4.2cm 以外即可可靠识别障碍，消灭 11cm 推箱子盲区）
+       - `local_costmap` & `global_costmap`：新增 `transform_tolerance: 0.3`（消除剩余 TF 外推报错）
+   - **静态自主实测验收（11:18）**：
+     - Nav2 9 秒激活，0 ERROR / 0 FATAL；
+     - 实测 15 帧 `/scan`：`SELF_HITS_INSIDE_BODY = 0`（车尾自遮挡彻底归零），每帧有效激光束 `400.6 / 540`，右侧 18.5cm 真实白围栏完整保留；
+     - `/local_costmap/costmap` 车体周边无任何虚假自遮挡致命格。
+   - **快速回滚至 v2.3**：
+     `cp -a /home/wheeltec/backup_wheeltec_param_20261214_v23.yaml /home/wheeltec/wheeltec_ros2/src/turn_on_wheeltec_robot/config/wheeltec_param.yaml && cp -a /home/wheeltec/backup_param_mini_mec_20261214_v23.yaml /home/wheeltec/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml`
+
 ---
 
 ## 六、快速切换 / 回滚指令

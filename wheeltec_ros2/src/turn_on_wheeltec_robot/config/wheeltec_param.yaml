@@ -31,8 +31,8 @@ lidar_type: ls_N10Plus_uart
 # ls_M10/ls_N10系列单线雷达可修改内容
 x10:
   lidar_port: /dev/wheeltec_lidar  # 雷达连接串口名称 使用网口请将值改为空
-  angle_disable_min: [0]         # 雷达扫描最小裁剪角度 填整数 例：12000 单位: 0.01°
-  angle_disable_max: [0]        # 雷达扫描最大裁剪角度 填整数 例：24000 单位: 0.01°
+  angle_disable_min: [12900, 15600, 18000, 21300]  # 精准屏蔽车尾4处中层立柱/红黑线束窄扇区(共42度，不影响前方与AMCL)
+  angle_disable_max: [13900, 17100, 18800, 22200]  # 对应 driver azimuth 129~139, 156~171, 180~188, 213~222 deg
 
 # lscx系列多线雷达可修改内容
 lscx:

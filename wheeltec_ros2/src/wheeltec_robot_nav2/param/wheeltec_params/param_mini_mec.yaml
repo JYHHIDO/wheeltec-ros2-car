@@ -235,11 +235,7 @@ local_costmap:
       resolution: 0.03     #局部代价地图分辨率，恢复老车配置
       # robot_radius: 0.27  # 已停用：矩形车体使用 footprint
       footprint: "[ [-0.1400, -0.1160], [-0.1400, 0.1160], [0.1400, 0.1160], [0.1400, -0.1160] ]"  # 长0.28m，宽0.232m；保留base_footprint前后偏移
-      plugins: ["static_layer", "voxel_layer", "inflation_layer"] #v2.6: 加入static_layer锁住静态围栏，防止激光穿缝误擦除
-      static_layer:
-        plugin: "nav2_costmap_2d::StaticLayer"
-        enabled: True
-        map_subscribe_transient_local: True
+      plugins: ["voxel_layer", "inflation_layer"] #v2.6.1: 仅用实时体素层+膨胀层（去除static_layer避免5cm静态像素覆盖P点车尾足迹导致起步死锁）
       inflation_layer:                             #膨胀层参数
         plugin: "nav2_costmap_2d::InflationLayer"  #膨胀层插件。
         cost_scaling_factor: 8.0   # 与 MPPI ObstaclesCritic 保持一致

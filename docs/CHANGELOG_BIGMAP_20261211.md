@@ -268,6 +268,15 @@ ssh -t wheeltec@192.168.5.200 "/home/wheeltec/run_gm_logged.sh"
     - **快速回滚至 v2.5 参数**：
       `cp -a /home/wheeltec/backup_param_mini_mec_20261214_v25.yaml /home/wheeltec/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml`
 
+14. **`v2.6.1` 热修：移除 `local_costmap` `static_layer`，解决 P 点起步零距离假碰撞死锁（2026-12-14 20:34，Tag `v2.6.1-bigmap-safe-bt-fix`）**
+    - **现场根因（`nav2_20261214_202941.log` + 实时 `/local_costmap/costmap` vs `/scan` 对照）**：
+      - 实测车在 P 点时，实时雷达 `/scan` 显示车尾距后栏杆 `32.5 cm`、右侧距桥口栏杆 `15.7 cm`，车身四周完全无障碍；
+      - 但 `WHEELTEC.pgm`（`5 cm` 分辨率）在 `mx = -0.175`（覆盖 `x ∈ [-0.20, -0.15]`）有一排静态像素，与小车带默认 `1 cm` padding 的 `published_footprint` 车尾左角 `(-0.150, -0.126)` 恰好重叠；
+      - `v2.6` 在 `local_costmap` 中加入 `static_layer` 后，`static_layer` 既不会在车体足迹内自动清空、又因 `combination_method=MAX` 无法被 `voxel_layer` 覆盖，导致车尾角 `(26, 27)` 被永久涂成 `100 (LETHAL)`，MPPI 800 条轨迹在 `t=0` 全部判撞（`Optimizer fail`），且 `BackUp` 也因初始角碰撞立即中止。
+    - **本次热修（`param_mini_mec.yaml` 新 MD5：`e073821cb443cabfce1713b4d4c2b1b2`）**：
+      - `local_costmap.plugins` 恢复为 `["voxel_layer", "inflation_layer"]`（删除 `local_costmap.static_layer`，改回纯实时雷达观测 + 自动足迹清空；`global_costmap` 静态层保持不变）；
+      - **完整保留 `v2.6` 其余全部核心改进**：无盲冲安全行为树 `navigate_to_pose_safe_no_local_clear.xml`（禁清局部代价地图、`ClearGlobal → Wait(1s) → BackUp(15cm)`）、`6 cm` 防蹭栏杆裕量（`critical_weight: 50.0`）、`simulate_ahead_time: 0.5`、`behavior_server`（`odom_combined/base_footprint`）。
+
 ---
 
 ## 六、快速切换 / 回滚指令

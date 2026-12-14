@@ -1,0 +1,30 @@
+<!--
+  v2.6 Safe Behavior Tree for 2.5m x 2.5m Big Map:
+  1. Never clears local_costmap (eliminates 100-167ms blind forward lunges into light white fences).
+  2. Keeps 1 Hz ComputePathToPose + ClearGlobalCostmap so dynamic obstacles on return trips
+     trigger online replanning and lane changes cleanly.
+  3. RecoveryActions: ClearGlobalCostmap only -> Wait 1s -> BackUp 0.15m @ 0.08m/s.
+-->
+<root main_tree_to_execute="MainTree">
+  <BehaviorTree ID="MainTree">
+    <RecoveryNode number_of_retries="6" name="NavigateRecovery">
+      <PipelineSequence name="NavigateWithReplanning">
+        <RateController hz="1.0">
+          <RecoveryNode number_of_retries="1" name="ComputePathToPose">
+            <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/>
+            <ClearEntireCostmap name="ClearGlobalCostmap-Context" service_name="global_costmap/clear_entirely_global_costmap"/>
+          </RecoveryNode>
+        </RateController>
+        <FollowPath path="{path}" controller_id="FollowPath"/>
+      </PipelineSequence>
+      <ReactiveFallback name="RecoveryFallback">
+        <GoalUpdated/>
+        <RoundRobin name="RecoveryActions">
+          <ClearEntireCostmap name="ClearGlobalCostmap-Subtree" service_name="global_costmap/clear_entirely_global_costmap"/>
+          <Wait wait_duration="1"/>
+          <BackUp backup_dist="0.15" backup_speed="0.08"/>
+        </RoundRobin>
+      </ReactiveFallback>
+    </RecoveryNode>
+  </BehaviorTree>
+</root>

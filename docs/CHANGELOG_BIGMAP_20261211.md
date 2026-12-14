@@ -243,6 +243,31 @@ ssh -t wheeltec@192.168.5.200 "/home/wheeltec/run_gm_logged.sh"
     - **快速回滚至 v2.4 黄金参数**：
       `cp -a /home/wheeltec/backup_param_mini_mec_20261214_v24.yaml /home/wheeltec/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml`
 
+13. **`v2.6` 无盲冲安全行为树 + 防顶白栏杆裕量 + 静态局部代价地图 + 倒车脱困修复（2026-12-14 20:10，Tag `v2.6-bigmap-safe-bt-margin`）**
+    - **v2.5 实测对比与根因（`gm_20261214_192838.log` + `nav2_20261214_192825.log`）**：
+      1. `v2.5` 去程 P → 石桥村由 `70.0s` 大幅回落至 **`24.6s`** 并顺利进村内，`Failed to make progress = 0`、`Control loop missed = 0`、`Message Filter dropping = 0`，`RotationShim` 碰撞提示从 `66 → 11`；
+      2. **但仍有两处顽疾导致“顶开白栏杆”和“返航起步失败”**：
+         - **盲冲顶栏杆**：WHEELTEC 原厂改过的 `navigate_to_pose_w_replanning_and_recovery.xml` 在 `FollowPath` 报 `Optimizer fail` 后 `0.07s` 立即触发 `ClearLocalCostmap`；而 `local_costmap` 原先不含 `static_layer`，清空后出现 `100~167 ms` 完全失明窗口，小车紧接着向前盲冲（`19:28` 中连续 6 次）；同时白色栅栏底部三角底座（距地 `1~3 cm`，探出 `6~8 cm`）低于 `9.5 cm` 雷达平面，原 `collision_margin_distance: 0.03` 易被麦轮勾飞且激光穿缝易擦除体素层；
+         - **返航脱困失效**：停车略偏左停在 `(1.544, -0.898)`（距石桥村左栏杆仅 `7.1 cm < 11.6 cm` 内切半径），触发返航 `39× GridBased: failed to create plan`；原厂 BT 删除了 `BackUp`/`Wait` 仅循环清图，且 `param_mini_mec.yaml` 中 `behavior_server` 被注释掉（C++ 默认使用不存在的 `global_frame: odom` 与 `base_link`），导致小车无倒车脱困能力。
+    - **v2.5 参数备份（小车）**：`/home/wheeltec/backup_param_mini_mec_20261214_v25.yaml`（MD5 `27a5360d63432c617de1a6968632c142`；`v2.4` 黄金备份目录与 `v2.4-GOLDEN-bigmap-verified` 标签保持不变）。
+    - **本次新增与调优**：
+      - 新增安全行为树 `navigate_to_pose_safe_no_local_clear.xml`（MD5：`197117f90ed627f35f9c8a588b90ad6c`，同步软链至 `install/`）：
+        - **彻底移除所有 `ClearLocalCostmap` 调用**，消灭 `100~167 ms` 盲冲窗口；
+        - 保留 `1 Hz` `ComputePathToPose` + `ClearGlobalCostmap`，**完整保留返航途中放临时障碍物时的动态变道重规划能力**；
+        - `RecoveryActions` 恢复顺序改为：`ClearGlobalCostmap`（仅清全局动态层）→ `Wait(1s)` → `BackUp(0.15m @ 0.08m/s)`（约 2 秒安全退离死角）。
+      - `param_mini_mec.yaml`（新 MD5：`a93a39d0597963f086bb2d574fecf740`）：
+        - `bt_navigator.default_nav_to_pose_bt_xml` → 指向上述安全行为树 XML；
+        - `FollowPath.simulate_ahead_time`: `1.0 → 0.5`（进村末端原地转向更干脆，减少犹豫偏漂）；
+        - `FollowPath.ObstaclesCritic.collision_margin_distance`: `0.03 → 0.06`，`critical_weight`: `30.0 → 50.0`（留足 `6 cm` 避让白栏杆底部支架；`59 cm` 窄桥与 `40 cm` 村口中轴均有余量）；
+        - `local_costmap.plugins`: `["static_layer", "voxel_layer", "inflation_layer"]`，新增 `static_layer`（`nav2_costmap_2d::StaticLayer`，`enabled: True`，`map_subscribe_transient_local: True`），锁住静态围栏防激光穿缝擦除；
+        - **启用并修正 `behavior_server`**：显式配置 `global_frame: odom_combined`、`robot_base_frame: base_footprint`、`transform_tolerance: 0.3`、`simulate_ahead_time: 1.0`，确保 `BackUp` / `Wait` 恢复动作在 WHEELTEC 坐标系下可靠工作。
+    - **实车静态启动自检（20:09，不发目标点、车轮零移动）**：
+      - 全部 9 个 Nav2 生命周期节点 `10s` 内激活，**0 `ERROR` / 0 `FATAL`**；
+      - 运行期参数核验全部生效（自定义 BT XML、`behavior_server: odom_combined/base_footprint`、`margin=0.06`、`critical_weight=50.0`、`local_costmap` 含 `static_layer`）；
+      - `/local_costmap/costmap`（`odom_combined`, `66×66 @ 0.03m`）：`free=1580, inflated=1447, inscribed=1080, lethal=249, unknown=0`，中心车体无自遮挡；自检后已彻底清理静态进程。
+    - **快速回滚至 v2.5 参数**：
+      `cp -a /home/wheeltec/backup_param_mini_mec_20261214_v25.yaml /home/wheeltec/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml`
+
 ---
 
 ## 六、快速切换 / 回滚指令

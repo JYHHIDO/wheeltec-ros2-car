@@ -324,6 +324,26 @@ ssh -t wheeltec@192.168.5.200 "/home/wheeltec/run_gm_logged.sh"
     - **快速回滚至 v2.7.1**：
       `cp -a /home/wheeltec/backup_gm_comm_node_20261214_v271.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && /home/wheeltec/build_my_app.sh`
 
+18. **`v2.8.1` 消除返航桥口提前掉头卡顿（两段式自然来向角分离）+ 全局路径居中膨胀微调 + 倒车日志/退出清理修复（2026-12-14 22:36，Tag `v2.8.1-bigmap-smooth-staging-approach`）**
+    - **`v2.8` 实测视频与完整日志复盘（`gm_20261214_215857.log` + `nav2_20261214_215838.log`）**：
+      1. **去程 `P → 石桥村` 教科书级表现**：全程仅 **`23.4s`**，零碰栏杆，村口开阔区 3.9s 掉头 + 6.7s 直线倒车，最终停在 `(1.682, -0.963)`（误差仅 **1.7 cm**，X +2 mm / Y +1.7 cm），`yaw = 88.1°`（车头笔直朝外、机身居中于白栏杆与机械臂之间）；
+      2. **返航 `石桥村 → P` 出村极快且回库极正**：出村耗时从 `v2.7.1` 的 50s 降至 **2s**；接管开阔预瞄点 `(0.514, +0.071)` 后 3.6s 摆正 + 6.1s 直线倒车回库，最终停在 **`(0.016, +0.025)`（距 `P` 2.9 cm、`yaw = -2.2°` 车头笔直朝前）**，零蹭传送带柱子、零误触发激光急停；
+      3. **定位到返航唯一明显耗时点（桥口浪费 ~15–20s 并重试 1 次）**：日志证实接管预瞄点 `(0.514, +0.071)` 时车头居然已先被 Nav2 拧到了 `yaw = -9.2°`！原因是第一段发给 Nav2 的预瞄点朝向误用了最终倒车角 `yaw = 0°`（与返航来向 `-x` 反了 180°），一跨进 `GoalAngleCritic / PreferForwardCritic` 的 `0.50 m` 阈值（恰好在中间白栏杆尖角 `(0.80, -0.10)` 附近），Nav2 提前强行拧 180° 触发 7 次 `Optimizer fail` 与 1 次 `TaskResult.FAILED` 重试；叠加 `global_costmap.inflation_radius = 0.15 m` 过小导致全局路径贴着 16 cm 切栏杆尖角。
+    - **`v2.8` 车端备份**：
+      - `/home/wheeltec/backup_gm_comm_node_20261214_v28.py`（MD5 `60c0c007b1bde21597792a9f8e955e4b`）
+      - `/home/wheeltec/backup_param_mini_mec_20261214_v261.yaml`（MD5 `e073821cb443cabfce1713b4d4c2b1b2`）
+      - （`v2.4` 黄金备份与标签仍原封不动）
+    - **本次精准修改**：
+      - `gm_comm_node.py`（新 MD5：`be5f100c8bff6e178b8f6b9a8fda4f2a`）：
+        - **第一段 `nav_yaw` 与第二段 `reverse_approach_yaw` 解耦**：返航去 `(0.40, +0.08)` 第一段发送自然顺向角 **`nav_yaw = π`（180° 朝 `-x`）**，进石桥村/青山村预瞄点发送来向角 **`atan2(Δy, Δx)`**，让 Nav2 顺滑直冲进开阔区，进入 12 cm 后再由 `gm_comm_node` 接管原地精摆正至 `reverse_approach_yaw`（`0° / +90° / -90°`）并直线倒车；
+        - 修复倒车完成/防撞停车日志先 `_stop_reverse()` 清零再打印导致显示 `目标距离=0.000m` 的 Bug；
+        - 倒车距离限幅 `0.55 → 0.60 m`（已有车尾 6 cm 激光急停兜底）；`main()` 退出增加 `if rclpy.ok(): rclpy.shutdown()` 消除 `Ctrl+C` 重复关闭报错。
+      - `param_mini_mec.yaml`（新 MD5：`cbf18d489fb6850eed9c566dd816efe0`）：
+        - `global_costmap.inflation_layer`：`inflation_radius: 0.15 → 0.22`，`cost_scaling_factor: 15.0 → 12.0`（不改变 `11.6 cm` 内切致命半径、绝不堵窄口/车位，但用平滑软代价梯度引导全局路径居中过桥并远离栏杆尖角）。
+    - **实车静默自检（22:36，零移动）**：`my_app` 1.3s 编译完成、`Nav2` 6s 激活（实时参数确认 `inflation_radius=0.22, cost_scaling_factor=12.0`）、`gm_comm_node` 7s 就绪且 `SIGINT` 优雅退出零 Traceback，车端已清零残留进程。
+    - **快速回滚至 v2.8**：
+      `cp -a /home/wheeltec/backup_gm_comm_node_20261214_v28.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && cp -a /home/wheeltec/backup_param_mini_mec_20261214_v261.yaml /home/wheeltec/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml && /home/wheeltec/build_my_app.sh`
+
 ---
 
 ## 六、快速切换 / 回滚指令

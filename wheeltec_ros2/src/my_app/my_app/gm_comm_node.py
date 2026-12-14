@@ -841,8 +841,9 @@ class GmCommNode(Node):
         goal_pose.pose.position.x = x
         goal_pose.pose.position.y = y
 
+        nav_yaw = None
         if abs(x - POINT_HOME[0]) < 1e-6 and abs(y - POINT_HOME[1]) < 1e-6:
-            yaw = 0.0   # 返航点，默认朝 +x
+            yaw = 0.0   # 返航点，最终车头朝前 +x
             pose_now = self.get_current_pose()
             already_in_home = (
                 pose_now is not None and
@@ -853,16 +854,22 @@ class GmCommNode(Node):
                 (self.enable_home_reverse_parking or self.enable_reverse_parking)
                 and not already_in_home)
             if use_home_reverse:
-                # v2.7.1 返航两段式回库：先到 P 点前方开阔偏左缓冲点 (0.35, +0.04) 掉头朝前，再笔直倒车回 P
+                # v2.8.1 返航两段式回库：第一段 Nav2 按顺向到达角(默认π朝-x)直冲进开阔点 (0.40,+0.08)，
+                # 避免 GoalAngleCritic 在距预瞄50cm内的桥口提前强行拧180°；进12cm后由本节点原地摆正到0°再直线倒车回P
                 pre_off = self.home_reverse_pre_offset
                 self.reverse_goal = (x, y)
                 self.reverse_approach_yaw = yaw
                 goal_pose.pose.position.x = x + pre_off * math.cos(yaw)
                 goal_pose.pose.position.y = y + pre_off * math.sin(yaw) + self.home_reverse_pre_y
                 self.reverse_pre_goal = (goal_pose.pose.position.x, goal_pose.pose.position.y)
+                if pose_now is not None and pose_now[0] < goal_pose.pose.position.x - 0.10:
+                    nav_yaw = 0.0
+                else:
+                    nav_yaw = math.pi
                 self.get_logger().info(
-                    f"返航两段式回库：先去开阔预瞄点 ({goal_pose.pose.position.x:.2f}, "
-                    f"{goal_pose.pose.position.y:+.2f}) 掉头朝前(0°)，再直线倒车回基站 P")
+                    f"返航两段式回库：先顺向开进开阔预瞄点 ({goal_pose.pose.position.x:.2f}, "
+                    f"{goal_pose.pose.position.y:+.2f}) (一段yaw={math.degrees(nav_yaw):.0f}°)，"
+                    f"到位后再原地掉头朝前(0°)并直线倒车回基站 P")
         elif self.current_task_name == '石桥村':
             # 石桥村固定朝向：车头朝 +y（朝外面向主道/青山村方向）
             yaw = SHIQIAO_APPROACH_YAW
@@ -872,9 +879,19 @@ class GmCommNode(Node):
                 goal_pose.pose.position.x = x + SHIQIAO_REVERSE_PRE_OFFSET * math.cos(yaw)
                 goal_pose.pose.position.y = y + SHIQIAO_REVERSE_PRE_OFFSET * math.sin(yaw)
                 self.reverse_pre_goal = (goal_pose.pose.position.x, goal_pose.pose.position.y)
+                # v2.8.1: 第一段 Nav2 采用顺着来向的自然到达角直进村口开阔广场，避免提前90°拧身
+                pose_now = self.get_current_pose()
+                if (pose_now is not None and
+                        math.hypot(goal_pose.pose.position.x - pose_now[0],
+                                   goal_pose.pose.position.y - pose_now[1]) > 0.25):
+                    nav_yaw = math.atan2(goal_pose.pose.position.y - pose_now[1],
+                                         goal_pose.pose.position.x - pose_now[0])
+                else:
+                    nav_yaw = yaw
                 self.get_logger().info(
-                    f"石桥村两段式倒车入库：先去村口开阔点 ({goal_pose.pose.position.x:.2f}, "
-                    f"{goal_pose.pose.position.y:.2f}) 掉头朝外(+90°)，再直线倒车入库")
+                    f"石桥村两段式倒车入库：先顺向开进村口开阔点 ({goal_pose.pose.position.x:.2f}, "
+                    f"{goal_pose.pose.position.y:.2f}) (一段yaw={math.degrees(nav_yaw):.0f}°)，"
+                    f"到位后再掉头朝外(+90°)并直线倒车入库")
         elif self.current_task_name == '青山村':
             # 青山村固定朝向：车头朝 -y（朝外面向主道/石桥村方向）
             yaw = QINGSHAN_APPROACH_YAW
@@ -884,9 +901,18 @@ class GmCommNode(Node):
                 goal_pose.pose.position.x = x + QINGSHAN_REVERSE_PRE_OFFSET * math.cos(yaw)
                 goal_pose.pose.position.y = y + QINGSHAN_REVERSE_PRE_OFFSET * math.sin(yaw)
                 self.reverse_pre_goal = (goal_pose.pose.position.x, goal_pose.pose.position.y)
+                pose_now = self.get_current_pose()
+                if (pose_now is not None and
+                        math.hypot(goal_pose.pose.position.x - pose_now[0],
+                                   goal_pose.pose.position.y - pose_now[1]) > 0.25):
+                    nav_yaw = math.atan2(goal_pose.pose.position.y - pose_now[1],
+                                         goal_pose.pose.position.x - pose_now[0])
+                else:
+                    nav_yaw = yaw
                 self.get_logger().info(
-                    f"青山村两段式倒车入库：先去村口开阔点 ({goal_pose.pose.position.x:.2f}, "
-                    f"{goal_pose.pose.position.y:.2f}) 掉头朝外(-90°)，再直线倒车入库")
+                    f"青山村两段式倒车入库：先顺向开进村口开阔点 ({goal_pose.pose.position.x:.2f}, "
+                    f"{goal_pose.pose.position.y:.2f}) (一段yaw={math.degrees(nav_yaw):.0f}°)，"
+                    f"到位后再掉头朝外(-90°)并直线倒车入库")
         else:
             # 自定义点：车头朝向目标点的方向
             pose = self.get_current_pose()
@@ -895,16 +921,25 @@ class GmCommNode(Node):
             else:
                 yaw = math.atan2(y, x)
 
-        # 转换为四元数
-        goal_pose.pose.orientation.z = math.sin(yaw / 2)
-        goal_pose.pose.orientation.w = math.cos(yaw / 2)
+        if nav_yaw is None:
+            nav_yaw = yaw
+
+        # 转换为四元数（第一段 Nav2 导航使用 nav_yaw，第二段倒车摆正仍使用 self.reverse_approach_yaw）
+        goal_pose.pose.orientation.z = math.sin(nav_yaw / 2)
+        goal_pose.pose.orientation.w = math.cos(nav_yaw / 2)
         self.active_goal_pose = goal_pose
 
         # 发送导航目标
         self.navigator.goToPose(goal_pose)
-        self.get_logger().info(
-            f"已发送导航目标: ({goal_pose.pose.position.x:.2f}, "
-            f"{goal_pose.pose.position.y:.2f}) yaw={yaw:.2f}")
+        if self.reverse_approach_yaw is not None:
+            self.get_logger().info(
+                f"已发送导航目标: ({goal_pose.pose.position.x:.2f}, "
+                f"{goal_pose.pose.position.y:.2f}) nav_yaw={nav_yaw:.2f} "
+                f"(倒车目标yaw={self.reverse_approach_yaw:.2f})")
+        else:
+            self.get_logger().info(
+                f"已发送导航目标: ({goal_pose.pose.position.x:.2f}, "
+                f"{goal_pose.pose.position.y:.2f}) yaw={nav_yaw:.2f}")
 
         # 启动导航状态监控定时器（非阻塞）
         self.start_nav_monitoring()
@@ -1092,7 +1127,7 @@ class GmCommNode(Node):
             ay = approach_yaw if approach_yaw is not None else 0.0
             along_dist = ((map_pose[0] - self.reverse_goal[0]) * math.cos(ay) +
                           (map_pose[1] - self.reverse_goal[1]) * math.sin(ay))
-            distance = max(0.0, min(0.55, along_dist))
+            distance = max(0.0, min(0.60, along_dist))
         else:
             if self.current_task_name == '石桥村':
                 distance = SHIQIAO_REVERSE_PRE_OFFSET
@@ -1162,7 +1197,7 @@ class GmCommNode(Node):
                         ay = self.reverse_approach_yaw if self.reverse_approach_yaw is not None else 0.0
                         along_dist = ((map_now[0] - self.reverse_goal[0]) * math.cos(ay) +
                                       (map_now[1] - self.reverse_goal[1]) * math.sin(ay))
-                        self.reverse_target_distance = max(0.0, min(0.55, along_dist))
+                        self.reverse_target_distance = max(0.0, min(0.60, along_dist))
                         tx_line = self.reverse_goal[0]
                         ty_line = (HOME_CENTERLINE_Y if self.reverse_goal == POINT_HOME
                                    else self.reverse_goal[1])
@@ -1209,6 +1244,7 @@ class GmCommNode(Node):
         travelled = max(0.0, -along)
         remaining = max(0.0, self.reverse_target_distance - travelled)
         self.reverse_elapsed += 0.05
+        target_dist = self.reverse_target_distance
         # v2.8: 全点位倒车实时雷达防撞保护（车尾<6cm 提前平稳停车；基站P右侧<2.5cm 防蹭传送带柱子急停）
         scan_fresh = (time.monotonic() - self.rear_scan_stamp) < 0.5
         if scan_fresh and self.rear_min_clearance < REVERSE_REAR_STOP_DIST:
@@ -1221,7 +1257,7 @@ class GmCommNode(Node):
             self.get_logger().warning(
                 f"雷达后防撞触发：车尾距后方障碍仅 {self.rear_min_clearance:.3f}m "
                 f"(<{REVERSE_REAR_STOP_DIST:.2f}m)，平稳提前停车 "
-                f"(已倒车 {travelled:.3f}m / 目标 {self.reverse_target_distance:.3f}m)")
+                f"(已倒车 {travelled:.3f}m / 目标 {target_dist:.3f}m)")
             self.reverse_goal = None
             self._finish_navigation()
             self.set_status(DEV_STATUS_IDLE, 0)
@@ -1233,7 +1269,7 @@ class GmCommNode(Node):
             self.get_logger().warning(
                 f"基站右侧雷达防撞触发：车右侧距传送带/栏杆仅 {self.right_min_clearance:.3f}m "
                 f"(<{REVERSE_RIGHT_STOP_DIST:.3f}m)，立即平稳停车防蹭柱子 "
-                f"(已倒车 {travelled:.3f}m / 目标 {self.reverse_target_distance:.3f}m)")
+                f"(已倒车 {travelled:.3f}m / 目标 {target_dist:.3f}m)")
             self.reverse_goal = None
             self._finish_navigation()
             self.set_status(DEV_STATUS_IDLE, 0)
@@ -1246,7 +1282,7 @@ class GmCommNode(Node):
             elif self.current_task_name == '石桥村':
                 self.send_voice_command(0x00, 0x06)
             self.get_logger().info(
-                f"odom直线倒车完成，目标距离={self.reverse_target_distance:.3f}m "
+                f"odom直线倒车完成，目标距离={target_dist:.3f}m "
                 f"实际位移={travelled:.3f}m 横向偏差={lateral:.3f}m "
                 f"用时={self.reverse_elapsed:.1f}s")
             self.reverse_goal = None
@@ -1337,7 +1373,8 @@ def main(args=None):
         pass                                # 4. 处理键盘中断（Ctrl+C）
     finally:
         node.destroy_node()                 # 5. 确保资源清理
-        rclpy.shutdown()                    # 6. 关闭ROS2系统
+        if rclpy.ok():                      # 6. 避免 Ctrl+C 重复 shutdown 报错
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':

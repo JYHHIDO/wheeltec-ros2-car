@@ -302,8 +302,8 @@ global_costmap:
         map_subscribe_transient_local: True
       inflation_layer: #膨胀层参数
         plugin: "nav2_costmap_2d::InflationLayer"  #膨胀层插件
-        cost_scaling_factor: 15.0  # 全局衰减保持 15
-        inflation_radius: 0.15  # 按要求缩小全局膨胀  # 略缩小半径但扩大低成本影响区
+        cost_scaling_factor: 12.0  # v2.8.1: 15->12 配合 0.22m 软梯度，引导全局路径居中过桥、远离栏杆尖角
+        inflation_radius: 0.22  # v2.8.1: 0.15->0.22（不改变 11.6cm 内切致命半径，不堵窄口但消除 16cm 紧贴切弯）
       always_send_full_costmap: True               #是否每次更新时都发送完整的成本图，而不是更新
   global_costmap_client:
     ros__parameters:

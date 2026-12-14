@@ -24,10 +24,48 @@ PARAM_FILE="/home/wheeltec/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_
 
 docker start ros2 >/dev/null 2>&1 || true
 
+# 启动前防呆：自动检测并清理会与 Nav2 冲突的残留进程（键盘控制、建图节点、上次未退干净的 Nav2）
+CONFLICT_REPORT=$(docker exec ros2 bash -lc '
+  patterns=(
+    "[w]heeltec_keyboard"
+    "[s]lam_gmapping"
+    "[s]lam_toolbox"
+    "[c]artographer_node"
+    "[w]heeltec_nav2\.launch\.py"
+    "[c]omponent_container_isolated"
+  )
+  found=0
+  for pat in "${patterns[@]}"; do
+    if pgrep -fa "$pat" >/dev/null 2>&1; then
+      found=1
+      echo "[run_nav2_logged] 检测到冲突进程，正在自动清理 ($pat):"
+      pgrep -fa "$pat" || true
+      pkill -INT -f "$pat" 2>/dev/null || true
+    fi
+  done
+  if [ "$found" -eq 1 ]; then
+    sleep 2
+    for pat in "${patterns[@]}"; do
+      if pgrep -fa "$pat" >/dev/null 2>&1; then
+        echo "[run_nav2_logged] 冲突进程未响应 SIGINT，强制清理 ($pat)..."
+        pkill -9 -f "$pat" 2>/dev/null || true
+      fi
+    done
+    sleep 1
+  fi
+' 2>&1 || true)
+
+if [ -n "$CONFLICT_REPORT" ]; then
+  echo "$CONFLICT_REPORT" | tee -a "$LOG_FILE"
+else
+  echo "[run_nav2_logged] 启动前自检通过：无残留键盘/建图/Nav2 冲突进程。" | tee -a "$LOG_FILE"
+fi
+
 cleanup() {
   echo "[run_nav2_logged] 正在停止容器内 Nav2 进程..." | tee -a "$LOG_FILE"
-  docker exec ros2 bash -lc "pkill -INT -f wheeltec_nav2.launch.py || true" >/dev/null 2>&1 || true
-  sleep 1
+  docker exec ros2 bash -lc "pkill -INT -f \"[w]heeltec_nav2\.launch\.py\" || true" >/dev/null 2>&1 || true
+  sleep 2
+  docker exec ros2 bash -lc "if pgrep -f \"[c]omponent_container_isolated\" >/dev/null 2>&1; then pkill -9 -f \"[c]omponent_container_isolated\" || true; fi" >/dev/null 2>&1 || true
 }
 trap cleanup INT TERM
 

@@ -217,6 +217,16 @@ ssh -t wheeltec@192.168.5.200 "/home/wheeltec/run_gm_logged.sh"
       2. 日志中仍有 19 次十几毫秒的 `Extrapolation Error`，不影响运行，属日志净化项；
       3. 日志脚本可改用 `script -q -f` 分配 PTY 以消除最后几行偶发缓冲截断。
 
+11. **复测排查与系统防呆加固（2026-12-14 18:08，不改导航参数/代码，保持黄金版 `v2.4` 内核）**
+    - **复测问题定位**：
+      1. `15:52` 与 `17:46` 重复建图产生局部重影/偏移，桥中后段通道从 `59 cm` 收窄至 `41.5 cm`，导致去程耗时从 `24.4s` 退化到 `39.2s`；
+      2. `17:48` 测试时建图所启 `wheeltec_keyboard` 未关闭，其 `select(..., 0.1)` 超时循环以 `10 Hz` 无条件向 `/cmd_vel` 发布 `0.0` 急停速度，与 Nav2 抢占控制权导致小车“一卡一卡的”（速度降至 `2~5 cm/s`，24 次 `Failed to make progress`）；进而引发 `component_container_isolated` 内部 TF 队列假死、丢弃 `381` 帧激光扫描，返航上报 `错误码=0x04（TF map->base_footprint 不可用）`；
+      3. 树莓派后台 `todeskd.service`（ToDesk）每 3 秒 `SIGSEGV` 崩溃重启一次（2 小时累计 2,375 次），持续消耗 CPU 与日志 I/O。
+    - **本次加固与恢复**：
+      1. **恢复上午 `11:33` 黄金地图**：先备份 `17:46` 地图至 `/home/wheeltec/backup_map_20261214_1746/`，再从 `GOLDEN_BACKUP_20261214_bigmap_v24_verified` 恢复 `WHEELTEC.pgm`（MD5 `b4f6317943bea9d81b7b82e139ee1d89`）与 `WHEELTEC.yaml`（MD5 `bd782123a8cdd3023da5bd122fe895b6`）；
+      2. **升级 `/home/wheeltec/run_nav2_logged.sh`（MD5 `089414da8f95277af45dea3eb1ef52c9`）**：原脚本备份至 `/home/wheeltec/backup_run_nav2_logged_20261214_v24.sh`；新增启动前防呆，自动检测并清理残留的 `wheeltec_keyboard`、`slam_gmapping`、`slam_toolbox`、`cartographer_node` 及上次未退干净的 `wheeltec_nav2`/`component_container_isolated` 进程；同时加固退出 `cleanup` 防止容器进程死锁残留；
+      3. **停止并禁用崩溃循环的 `todeskd.service`**：执行 `sudo systemctl disable --now todeskd.service`（状态 `disabled / inactive`，重启后亦不会再崩；后续如需启用可运行 `sudo systemctl enable --now todeskd.service`）。
+
 ---
 
 ## 六、快速切换 / 回滚指令

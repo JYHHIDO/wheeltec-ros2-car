@@ -393,6 +393,17 @@ ssh -t wheeltec@192.168.5.200 "/home/wheeltec/run_gm_logged.sh"
     - **快速回滚至 v2.8.3**：
       `cp -a /home/wheeltec/backup_gm_comm_node_20261215_v283.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && /home/wheeltec/build_my_app.sh`
 
+22. **`⭐ v2.8.4-GOLDEN-bigmap-verified` 黄金基准版本正式封存归档（2026-12-15 17:38，Tag `v2.8.4-GOLDEN-bigmap-verified`）**
+    - **实车 15 分钟连续 16 趟全闭环验收通过（`gm_20261215_165506.log` + `nav2_20261215_165445.log`）**：
+      - **石桥村（6 趟）**：平均误差 **`2.02 cm`**（最好 **0.5 cm**），朝向 `+87.5° ~ +91.0°`，最快 `21.4s`；
+      - **青山村（3 趟）**：平均误差 **`4.80 cm`**，朝向 `-86.4° ~ -93.8°`，平均 `22.7s`；
+      - **返航回 `P`（6 趟）**：平均误差 **`3.37 cm`**（最好 **0.6 cm**），朝向 `+0.7° ~ +2.2°`，最快 `22.9s`；第 10 趟右侧 `2.5 cm` 激光防撞精准刹停防蹭传送带；
+      - 全程 `ClearLocalCostmap = 0`，村落命中率 `100%`，`v2.8.3` 激光微退自救 `2/2 = 100%` 成功。
+    - **三重独立黄金归档（旧 `v2.4` 黄金备份与标签原封未动）**：
+      - **小车端**：`/home/wheeltec/GOLDEN_BACKUP_20261215_bigmap_v284_verified/`（含全部核心代码/参数/安全行为树/干净地图 `bc1d9288`/运维脚本、`MD5SUMS.txt` 与一键恢复脚本 `RESTORE_GOLDEN.sh`）；
+      - **电脑端**：`/home/kekeke/桌面/大图小车/黄金版本备份_v2.8.4_20261215/`（含快照、`.tar.gz`、黄金地图标注图 `黄金地图_20261215_0935.png` 与 16 趟验收日志）；
+      - **GitHub**：同步干净地图 `bc1d9288` 与档案文档 `docs/GOLDEN_VERSION_v2.8.4.md`，推送黄金里程碑标签 **`v2.8.4-GOLDEN-bigmap-verified`**。
+
 ---
 
 ## 六、快速切换 / 回滚指令

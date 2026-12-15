@@ -86,13 +86,13 @@ POINT_HOME     = (0.0, 0.0)      # 返航点（AMCL/Nav2 起点，控制台转�
 POINT_QINGSHAN = (1.63, 1.0)     # 青山村（控制台 1.83, 0.25 对应的 Nav2 目标）
 POINT_SHIQIAO  = (1.63, -1.0)    # 石桥村（控制台 1.83, 2.25 对应的 Nav2 目标）
 
-POINT_RADIUS = 0.08              # 任务点判定半径（米，8cm）
+POINT_RADIUS = 0.20              # v2.8.4: 任务点判定半径 0.08->0.20m(20cm)，控制台点偏几厘米也能稳定命中村落倒车入库
 
 # 倒车入库参数（v2.8 默认对石桥村、青山村、基站 P 全部启用开阔处掉头朝外 + 直线倒车入库）：
 # 先到目标/返航点正前方开阔处对正朝外，再直线倒车进入中心，全程带实时激光后防撞保护。
 REVERSE_PRE_OFFSET = 0.40        # v2.8: 基站 P 前方 40cm 开阔点 (0.40, +0.08)，净空 48.1cm
 HOME_REVERSE_PRE_Y = 0.08        # v2.8: 返航预瞄向左侧空旷(+y)偏 8cm，彻底避开桥侧切入时偏进右侧传送带
-HOME_CENTERLINE_Y = 0.02         # v2.8: 基站 P 倒车中轴线略偏左 2cm，给右侧传送带立杆留足裕量
+HOME_CENTERLINE_Y = 0.01         # v2.8.4: 0.02->0.01m，既贴近基站中心提高回库精度，又保留 1cm 避让传送带裕量
 SHIQIAO_REVERSE_PRE_OFFSET = 0.38   # v2.8: 石桥村前 38cm 开阔广场 (1.68, -0.60)，净空 ~38cm
 QINGSHAN_REVERSE_PRE_OFFSET = 0.35  # v2.8: 青山村前 35cm 开阔处 (1.63, +0.65)，净空 ~37cm
 REVERSE_TRIGGER_RADIUS = 0.15
@@ -1243,8 +1243,10 @@ class GmCommNode(Node):
             if pose_now is not None:
                 gx, gy = self.reverse_pre_goal
                 pre_distance = math.hypot(pose_now[0] - gx, pose_now[1] - gy)
-                # 返回基站 P 时确保车体处于 y >= -0.01（远离右侧传送带柱子）再接管掉头
-                home_safe_y = (self.reverse_goal != POINT_HOME or pose_now[1] >= -0.01)
+                # v2.8.4: 返回基站 P 必须先进入偏左安全开阔区 (y >= +0.04 且 x >= 0.32) 才接管掉头，杜绝桥侧切回偏右蹭传送带
+                home_safe_y = (
+                    self.reverse_goal != POINT_HOME or
+                    (pose_now[1] >= 0.04 and pose_now[0] >= 0.32))
                 if pre_distance <= 0.12 and home_safe_y:
                     self.get_logger().info(
                         f"已达开阔预瞄点附近 ({pose_now[0]:.2f},{pose_now[1]:+.2f}, 距预瞄 {pre_distance:.3f}m)，"
@@ -1291,7 +1293,7 @@ class GmCommNode(Node):
                 ay = self.reverse_approach_yaw or 0.0
                 pre_lateral = abs(-dx * math.sin(ay) + dy * math.cos(ay))
                 if self.reverse_goal == POINT_HOME:
-                    pre_ok = pre_distance <= 0.12 and pre_lateral <= 0.07
+                    pre_ok = pre_distance <= 0.12 and pose[1] >= 0.04 and pose[0] >= 0.32
                 else:
                     pre_ok = pre_distance <= 0.15
             if nav_ok or pre_ok:
@@ -1512,7 +1514,7 @@ class GmCommNode(Node):
             self._finish_navigation()
             self.set_status(DEV_STATUS_IDLE, 0)
             return
-        if remaining <= 0.025 or self.reverse_elapsed >= 12.0:
+        if remaining <= 0.010 or self.reverse_elapsed >= 12.0:
             self._stop_reverse()
             self.nav_completed = True
             if self.current_task_name == '青山村':
@@ -1527,10 +1529,10 @@ class GmCommNode(Node):
             self._finish_navigation()
             self.set_status(DEV_STATUS_IDLE, 0)
             return
-        # v2.8 修复横向纠偏反号 Bug：倒车(vx<0)时偏右(lat<0)需 wz<0(车头微右、车尾往左+y拉回中轴)，
-        # 偏左(lat>0)需 wz>0(车尾往右-y拉回中轴)，故纠偏项必须为 +k * lat_ctrl（此前写反成负号导致正反馈越偏越狠！）
+        # v2.8.4: 分段阻尼倒车横向纠偏——前半段(remaining>12cm)以较高增益(2.2)快速拉回中轴，
+        # 末端 12cm 平滑衰减至 0.7 并增强航向阻尼(1.5)确保收尾车头笔直；同时收紧停机阈至 1.0cm（有 6cm 激光防撞兜底）
         lat_total = self.reverse_lat0 + lateral_signed
-        lat_ctrl = max(-0.08, min(0.08, lat_total))
+        lat_ctrl = max(-0.12, min(0.12, lat_total))
         yaw_err = math.atan2(math.sin(self.reverse_odom_yaw_start - odom[2]),
                              math.cos(self.reverse_odom_yaw_start - odom[2]))
         if abs(yaw_err) > 0.35:
@@ -1538,9 +1540,11 @@ class GmCommNode(Node):
             twist.angular.z = max(-0.30, min(0.30, 0.9 * yaw_err))
         else:
             speed = 0.12 if remaining > 0.15 else 0.06
-            twist.linear.x = -speed if abs(yaw_err) < 0.10 else -min(speed, 0.06)
-            steering = 0.9 * yaw_err + 0.8 * lat_ctrl
-            twist.angular.z = max(-0.18, min(0.18, steering))
+            k_lat = 2.2 if remaining > 0.12 else 0.7
+            k_yaw = 1.1 if remaining > 0.12 else 1.5
+            twist.linear.x = -speed if abs(yaw_err) < 0.22 else -min(speed, 0.06)
+            steering = k_yaw * yaw_err + k_lat * lat_ctrl
+            twist.angular.z = max(-0.28, min(0.28, steering))
         self.cmd_vel_pub.publish(twist)
 
     def _finish_navigation(self):

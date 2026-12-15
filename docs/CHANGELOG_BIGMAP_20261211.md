@@ -377,6 +377,22 @@ ssh -t wheeltec@192.168.5.200 "/home/wheeltec/run_gm_logged.sh"
     - **快速回滚至 v2.8.2**：
       `cp -a /home/wheeltec/backup_gm_comm_node_20261215_v282.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && /home/wheeltec/build_my_app.sh`
 
+21. **`v2.8.4` 村落识别容差放宽 + 返航安全区硬门槛防蹭传送带 + 倒车收尾分段阻尼精度精修（2026-12-15 16:49，Tag `v2.8.4-bigmap-precision-polish`）**
+    - **`v2.8.3` 15 分钟连续 16 趟实测复盘（`gm_20261215_153345.log` + `nav2_20261215_153329.log`）**：
+      1. **16 趟 100% 完成，`ClearLocalCostmap = 0`**；第 15 趟卡死时 `v2.8.3` 激光微退首次实战立功（微退 `12.2 cm` 后 `3.7s` 到达）；命中 `石桥村` 倒车的 4 趟平均误差仅 **`1.5 cm`**（`0.6 / 2.9 / 0.7 / 1.8 cm`，`yaw = 89.3°~91.2°`）；
+      2. **定位 3 个精准小瑕疵**：
+         - `POINT_RADIUS = 0.08 m` 过严，导致 6 次控制台点偏 `9.5~15 cm` 的点击落为 `任务点=None`，跳过倒车入库退回普通 Nav2（偏 `9~12 cm`）；
+         - 第 5 趟返航刚摸到 `home_safe_y >= -0.01` 底线 `(0.335, -0.010)` 即提前接管掉头，起倒点靠右 8~10 cm，导致倒车拖慢至 `9.4s` 并擦到传送带边缘被挤偏到 `y = -0.063 m, yaw = +18.9°`；
+         - 返航回 `P` 正常 3 趟纵向固定少倒 `3.3~4.5 cm`（`remaining <= 0.025` 停得保守），横向受柔和增益 `0.8` 限制停在 `+3.1~+6.8 cm`。
+    - **`v2.8.3` 车端备份**：`/home/wheeltec/backup_gm_comm_node_20261215_v283.py`（MD5 `dfceb076f73684dc2e13598adec3af10`；`v2.4` 黄金备份与标签仍原封不动）。
+    - **本次 `gm_comm_node.py` 精修（新 MD5：`f08f9b586be4a4181159fdbf99e2e733`，Nav2 参数与 `v2.8.3` 脱困逻辑零改动）**：
+      - `POINT_RADIUS: 0.08 → 0.20 m`（20 cm，确保村落区域点击 100% 稳定触发两段式倒车入库）；
+      - 返航接管门槛 `home_safe_y` 与 `pre_ok` 均收紧为 **`y ≥ +0.04 m` 且 `x ≥ 0.32 m`**（必须完整进偏左安全开阔区才掉头，从几何上杜绝擦传送带边缘）；
+      - 倒车收尾精度精修：停机阈值 `remaining <= 0.025 → 0.010 m`（保留车尾 6 cm 激光防撞兜底），`HOME_CENTERLINE_Y: 0.02 → 0.01 m`，横向纠偏改为**分段阻尼**（`remaining > 0.12 m` 时 `k_lat = 2.2, k_yaw = 1.1` 快速拉回中轴；末端 `12 cm` 平滑衰减至 `k_lat = 0.7, k_yaw = 1.5` 摆直车头，`lat_ctrl` 限幅 `±0.12`、`wz` 限幅 `±0.28`，仿真 6 组初值全部零超调且收尾 `< 2°`）。
+    - **实车静默自检（16:49，零移动）**：`my_app` 1.4s 编译、`Nav2` 7s 激活、`gm_comm_node` 7s 就绪，车端残留进程已清零。
+    - **快速回滚至 v2.8.3**：
+      `cp -a /home/wheeltec/backup_gm_comm_node_20261215_v283.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && /home/wheeltec/build_my_app.sh`
+
 ---
 
 ## 六、快速切换 / 回滚指令

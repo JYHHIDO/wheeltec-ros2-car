@@ -302,8 +302,8 @@ global_costmap:
         map_subscribe_transient_local: True
       inflation_layer: #膨胀层参数
         plugin: "nav2_costmap_2d::InflationLayer"  #膨胀层插件
-        cost_scaling_factor: 12.0  # v2.8.1: 15->12 配合 0.22m 软梯度，引导全局路径居中过桥、远离栏杆尖角
-        inflation_radius: 0.22  # v2.8.1: 0.15->0.22（不改变 11.6cm 内切致命半径，不堵窄口但消除 16cm 紧贴切弯）
+        cost_scaling_factor: 15.0  # v2.8.2: 回调至 v2.8 黄金值 15.0，消除窄桥两侧膨胀碰头与起步 S 弯
+        inflation_radius: 0.15  # v2.8.2: 回调至 0.15m（< P点右侧纸箱 17.5cm 净距），恢复 12.7s 笔直过桥
       always_send_full_costmap: True               #是否每次更新时都发送完整的成本图，而不是更新
   global_costmap_client:
     ros__parameters:

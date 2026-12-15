@@ -344,6 +344,18 @@ ssh -t wheeltec@192.168.5.200 "/home/wheeltec/run_gm_logged.sh"
     - **快速回滚至 v2.8**：
       `cp -a /home/wheeltec/backup_gm_comm_node_20261214_v28.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && cp -a /home/wheeltec/backup_param_mini_mec_20261214_v261.yaml /home/wheeltec/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml && /home/wheeltec/build_my_app.sh`
 
+19. **`v2.8.2` 融合最优组合：保留 `v2.8.1` 顺向预瞄零卡顿返航 + 回调 `global_costmap` 膨胀至 `0.15 / 15.0` 恢复笔直过桥（2026-12-15 09:14，Tag `v2.8.2-bigmap-best-of-both`）**
+    - **`v2.8.1` 实测三段大循环复盘（`P → 石桥村 → 青山村 → 返航回 P`，`gm_20261214_223925.log` + `nav2_20261214_223909.log` + 视频 `media_1797259403758`）**：
+      1. **核心代码改动完胜**：返航回 `P`（`1797259284` 起）全程 **`0` 次 `Optimizer fail`、`0` 次重试**，彻底消灭 `v2.8` 桥口 15s 卡顿，最终稳稳停在 **`x = +0.8 cm, y = +4.0 cm, yaw = -0.8°`**；石桥村倒车落点 `(1.684, -0.963)`（误差 `2.6 cm`, `yaw = 87.7°`）；青山村顺向进村口 `(1.70, +0.75)` 完成倒车入库；
+      2. **定位视频中斜桥弯折近栏杆根因**：`v2.8.1` 顺手将 `global_costmap.inflation_radius` 从 `0.15` 调大到 `0.22` 后，因 `P` 点右侧纸箱距中心仅 `17.5 cm < 22 cm`，起步被推左绕成 S 弯（起航路径由 `2.03 m` 拉长到 `2.21 m`），斜切入桥接近内侧白栏杆（幸好 `v2.6` 安全树 + `6 cm` 避障裕量及时刹停并倒车 `15 cm` 脱困）；且两座 `45~50 cm` 窄桥两侧 `22 cm` 膨胀区几乎碰头，拖慢去青山村过桥触发 4 次 `Optimizer fail`。
+    - **`v2.8.1` 车端参数备份**：`/home/wheeltec/backup_param_mini_mec_20261215_v281.yaml`（MD5 `cbf18d489fb6850eed9c566dd816efe0`；`v2.4` 黄金备份与标签仍原封不动）。
+    - **本次精准修改**：
+      - `gm_comm_node.py`：保持 `v2.8.1` 不变（MD5 `be5f100c8bff6e178b8f6b9a8fda4f2a`）；
+      - `param_mini_mec.yaml`（新 MD5：`5efb43751e6e55fc42ae02dd1011e6ab`）：仅将 `global_costmap.inflation_layer` 回调至 `v2.8` 久经验证的黄金值 `inflation_radius: 0.15`、`cost_scaling_factor: 15.0`。
+    - **实车静默自检（2026-12-15 09:14，零移动）**：`Nav2` 8s 激活（实时参数确认 `inflation_radius=0.15, cost_scaling_factor=15.0`）、`gm_comm_node` 8s 就绪，车端残留进程已清零。
+    - **快速回滚至 v2.8.1 参数**：
+      `cp -a /home/wheeltec/backup_param_mini_mec_20261215_v281.yaml /home/wheeltec/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml`
+
 ---
 
 ## 六、快速切换 / 回滚指令

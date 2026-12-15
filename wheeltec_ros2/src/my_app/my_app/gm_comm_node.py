@@ -103,11 +103,25 @@ QINGSHAN_APPROACH_YAW = -math.pi / 2.0
 LASER_OFFSET_X = 0.03163
 LASER_OFFSET_Y = 0.00009
 LASER_OFFSET_YAW = -0.4200007617
+CAR_FRONT_X = 0.140              # base_footprint 到车头边缘距离 (m)
 CAR_REAR_X = -0.140              # base_footprint 到车尾边缘距离 (m)
 CAR_HALF_WIDTH = 0.130           # 后防撞检测半宽 (车半宽 0.116 + 1.4cm 余量)
 REVERSE_REAR_STOP_DIST = 0.06    # 车尾距后方障碍 < 6cm 时平稳提前刹停
 REVERSE_RIGHT_STOP_DIST = 0.025  # 基站 P 倒车时右侧边缘距传送带/栏杆 < 2.5cm 立即急停
 REVERSE_REAR_MIN_POINTS = 3      # 至少 3 个有效激光点触发，彻底过滤单/双点杂波
+
+# v2.8.3 导航失败死锁重试前的实时激光微退脱困参数（平时正常行驶 0 干预）
+ESCAPE_MIN_REAR_START = 0.13     # 允许微退脱困的最小车尾净空 (m)
+ESCAPE_REAR_STOP_DIST = 0.07     # 微退过程实时车尾防撞刹停阈值 (m)
+ESCAPE_MIN_FRONT_START = 0.15    # 车尾受阻时允许微进脱困的最小车头净空 (m)
+ESCAPE_FRONT_STOP_DIST = 0.08    # 微进过程实时车头防撞刹停阈值 (m)
+ESCAPE_BACK_DIST = 0.12          # 单次微退最大距离 (m)
+ESCAPE_FWD_DIST = 0.08           # 单次微进最大距离 (m)
+ESCAPE_BACK_SPEED = 0.08         # 微退速度 (m/s)
+ESCAPE_FWD_SPEED = 0.07          # 微进速度 (m/s)
+ESCAPE_SENSE_SEC = 0.30          # 脱困前采集实时激光帧窗口 (s)
+ESCAPE_MAX_MOVE_SEC = 2.2        # 单次脱困移动硬超时 (s)
+ESCAPE_POST_WAIT_SEC = 0.6       # 脱困停稳后等待 local_costmap(6Hz) 刷新时间 (s)
 
 # ========== 异常上报 (状态如实汇报, 不介入底层控制) ==========
 HEALTH_CHECK_PERIOD = 1.0        # 定位健康检查周期 (秒)
@@ -150,12 +164,28 @@ class GmCommNode(Node):
         self.reverse_pre_goal = None
         self.reverse_align_elapsed = 0.0
         self.reverse_lat0 = 0.0
-        # 倒车后防撞与基站右侧防撞雷达状态 (v2.8)
+        # 倒车后防撞与基站右侧防撞雷达状态 (v2.8) + 重试前微退脱困状态 (v2.8.3)
         self.scan_sub = None
         self._laser_tf_cached = None
+        self.front_min_clearance = float('inf')
         self.rear_min_clearance = float('inf')
+        self.left_min_clearance = float('inf')
         self.right_min_clearance = float('inf')
+        self.fl_min_clearance = float('inf')
+        self.fr_min_clearance = float('inf')
+        self.rl_min_clearance = float('inf')
+        self.rr_min_clearance = float('inf')
         self.rear_scan_stamp = 0.0
+        self.escaping = False
+        self.escape_timer = None
+        self.escape_phase = 'idle'
+        self.escape_elapsed = 0.0
+        self.escape_scan_count = 0
+        self.escape_odom_start = None
+        self.escape_odom_yaw_start = 0.0
+        self.escape_dir = 0
+        self.escape_target_dist = 0.0
+        self.escape_wz_bias = 0.0
         # 异常上报状态: fault_code=None 表示无故障; 故障期间状态保持"故障",
         # 期望状态暂存于 _desired_status, 待故障恢复后自动生效
         self.fault_code = None
@@ -548,34 +578,68 @@ class GmCommNode(Node):
             return (LASER_OFFSET_X, LASER_OFFSET_Y, LASER_OFFSET_YAW)
 
     def _on_scan(self, msg):
-        """仅在直线倒车入库阶段计算车尾净空与车右侧净空（平时直接返回，零 CPU 开销）"""
-        if not self.reversing:
+        """仅在倒车入库或失败重试脱困阶段计算实时净空（平时正常行驶直接返回，零 CPU 开销）"""
+        if not (self.reversing or self.escaping):
             return
         tx, ty, tyaw = self._get_laser_to_base_tf(msg.header.frame_id)
         angle = msg.angle_min
         inc = msg.angle_increment
         rear_clearances = []
         right_clearances = []
+        front_clearances = []
+        left_clearances = []
+        fl_clearances = []
+        fr_clearances = []
+        rl_clearances = []
+        rr_clearances = []
+        r_min = 0.13 if self.escaping else 0.15
+        r_max = 0.70 if self.escaping else 0.60
         for r in msg.ranges:
-            if 0.15 <= r <= 0.60 and math.isfinite(r):
+            if r_min <= r <= r_max and math.isfinite(r):
                 th = angle + tyaw
                 bx = tx + r * math.cos(th)
                 by = ty + r * math.sin(th)
                 if bx < CAR_REAR_X - 0.005 and abs(by) <= CAR_HALF_WIDTH:
                     rear_clearances.append(CAR_REAR_X - bx)
-                if -0.145 <= bx <= 0.145 and -0.22 <= by < -0.116:
+                right_lim = -0.35 if self.escaping else -0.22
+                if -0.145 <= bx <= 0.145 and right_lim <= by < -0.116:
                     right_clearances.append(-0.116 - by)
+                if self.escaping:
+                    if bx > CAR_FRONT_X + 0.005 and abs(by) <= CAR_HALF_WIDTH:
+                        front_clearances.append(bx - CAR_FRONT_X)
+                    if -0.145 <= bx <= 0.145 and 0.116 < by <= 0.35:
+                        left_clearances.append(by - 0.116)
+                    # 仅统计车体物理轮廓外侧的四角点，避免车身内部干扰
+                    ex = max(0.0, abs(bx) - 0.140)
+                    ey = max(0.0, abs(by) - 0.116)
+                    if ex > 0.003 or ey > 0.003:
+                        hd = math.hypot(ex, ey)
+                        if bx > 0.02 and by > 0.05:
+                            fl_clearances.append(hd)
+                        elif bx > 0.02 and by < -0.05:
+                            fr_clearances.append(hd)
+                        elif bx < -0.02 and by > 0.05:
+                            rl_clearances.append(hd)
+                        elif bx < -0.02 and by < -0.05:
+                            rr_clearances.append(hd)
             angle += inc
-        if len(rear_clearances) >= REVERSE_REAR_MIN_POINTS:
-            rear_clearances.sort()
-            self.rear_min_clearance = rear_clearances[1]
-        else:
-            self.rear_min_clearance = float('inf')
-        if len(right_clearances) >= REVERSE_REAR_MIN_POINTS:
-            right_clearances.sort()
-            self.right_min_clearance = right_clearances[1]
-        else:
-            self.right_min_clearance = float('inf')
+
+        def _robust_min(arr):
+            if len(arr) >= REVERSE_REAR_MIN_POINTS:
+                arr.sort()
+                return arr[1]
+            return float('inf')
+
+        self.rear_min_clearance = _robust_min(rear_clearances)
+        self.right_min_clearance = _robust_min(right_clearances)
+        if self.escaping:
+            self.front_min_clearance = _robust_min(front_clearances)
+            self.left_min_clearance = _robust_min(left_clearances)
+            self.fl_min_clearance = _robust_min(fl_clearances)
+            self.fr_min_clearance = _robust_min(fr_clearances)
+            self.rl_min_clearance = _robust_min(rl_clearances)
+            self.rr_min_clearance = _robust_min(rr_clearances)
+            self.escape_scan_count += 1
         self.rear_scan_stamp = time.monotonic()
 
     # ------------------------------------------------------------------ #
@@ -825,6 +889,8 @@ class GmCommNode(Node):
         self.nav_retry_count = 0
         if self.retry_timer is not None and not self.retry_timer.is_canceled():
             self.retry_timer.cancel()
+        if self.escaping:
+            self._stop_escape()
         self.reverse_goal = None
         self.reverse_approach_yaw = None
         self.reverse_pre_goal = None
@@ -955,7 +1021,7 @@ class GmCommNode(Node):
         self.get_logger().info("启动导航状态监控")
 
     def _retry_navigation(self, reason):
-        """导航失败时保留原目标并重试；只在当前 GM 节点内重发任务。"""
+        """导航失败时保留原目标并重试；v2.8.3 先执行激光保护微退脱困打破贴角死锁，再重发任务。"""
         if (not self.navigating or self.active_goal_pose is None or
                 self.nav_retry_count >= self.nav_max_retries):
             return False
@@ -965,17 +1031,189 @@ class GmCommNode(Node):
         self.nav_retry_count += 1
         if self.nav_monitor_timer and not self.nav_monitor_timer.is_canceled():
             self.nav_monitor_timer.cancel()
+        if self.retry_timer is not None and not self.retry_timer.is_canceled():
+            self.retry_timer.cancel()
         try:
             self.navigator.cancelTask()
         except Exception as e:
             self.get_logger().warning(f"取消失败任务时异常: {e}")
         self.get_logger().warning(
-            f"导航失败（{reason}），{self.nav_retry_delay_sec:.1f}s 后重试 "
-            f"{self.nav_retry_count}/{self.nav_max_retries}，目标保持不变")
-        if self.retry_timer is not None and not self.retry_timer.is_canceled():
-            self.retry_timer.cancel()
-        self.retry_timer = self.create_timer(self.nav_retry_delay_sec, self._do_retry)
+            f"导航失败（{reason}），启动重试前激光净空自检与微退脱困 "
+            f"({self.nav_retry_count}/{self.nav_max_retries})，目标保持不变")
+        self._start_retry_escape()
         return True
+
+    def _start_retry_escape(self):
+        """v2.8.3: 导航失败重试前的非阻塞激光保护微退/微进脱困。"""
+        self._stop_escape()
+        self.escaping = True
+        self.escape_phase = 'sense'
+        self.escape_elapsed = 0.0
+        self.escape_scan_count = 0
+        self.escape_odom_start = None
+        self.escape_odom_yaw_start = 0.0
+        self.escape_dir = 0
+        self.escape_target_dist = 0.0
+        self.escape_wz_bias = 0.0
+        self.front_min_clearance = float('inf')
+        self.rear_min_clearance = float('inf')
+        self.left_min_clearance = float('inf')
+        self.right_min_clearance = float('inf')
+        self.fl_min_clearance = float('inf')
+        self.fr_min_clearance = float('inf')
+        self.rl_min_clearance = float('inf')
+        self.rr_min_clearance = float('inf')
+        if self.cmd_vel_pub is not None:
+            self.cmd_vel_pub.publish(Twist())
+        self.escape_timer = self.create_timer(0.05, self._escape_control)
+
+    def _stop_escape(self):
+        """停止脱困定时器并下发零速度。"""
+        if self.escape_timer is not None and not self.escape_timer.is_canceled():
+            self.escape_timer.cancel()
+        if self.escaping and self.cmd_vel_pub is not None:
+            self.cmd_vel_pub.publish(Twist())
+        self.escaping = False
+        self.escape_phase = 'idle'
+        self.escape_elapsed = 0.0
+        self.escape_scan_count = 0
+        self.escape_odom_start = None
+        self.escape_dir = 0
+        self.escape_target_dist = 0.0
+        self.escape_wz_bias = 0.0
+
+    def _escape_control(self):
+        """20Hz 脱困状态机：sense(采集激光) -> move(限距+实时激光防撞微移) -> settle(等局部代价地图刷新) -> _do_retry。"""
+        if not self.escaping or not self.navigating or self.active_goal_pose is None:
+            self._stop_escape()
+            return
+
+        self.escape_elapsed += 0.05
+        if self.escape_phase == 'sense':
+            if self.escape_scan_count < 2 and self.escape_elapsed < 0.8:
+                return
+            if self.escape_elapsed < ESCAPE_SENSE_SEC and self.escape_scan_count < 3:
+                return
+            if self.escape_scan_count == 0:
+                self.get_logger().warning("脱困自检：未收到实时激光帧，跳过微退直接按原计划重试")
+                self._stop_escape()
+                self.retry_timer = self.create_timer(1.0, self._do_retry)
+                return
+
+            f_c = self.front_min_clearance
+            r_c = self.rear_min_clearance
+            l_c = self.left_min_clearance
+            ri_c = self.right_min_clearance
+            fl_c = self.fl_min_clearance
+            fr_c = self.fr_min_clearance
+            rl_c = self.rl_min_clearance
+            rr_c = self.rr_min_clearance
+            front_tight = min(f_c, fl_c, fr_c)
+            odom = self.get_odom_pose()
+            if odom is None:
+                self.get_logger().warning("脱困自检：odom_combined 不可用，跳过微退直接重试")
+                self._stop_escape()
+                self.retry_timer = self.create_timer(1.0, self._do_retry)
+                return
+
+            if (r_c >= ESCAPE_MIN_REAR_START and
+                    (front_tight < 0.12 or l_c < 0.07 or ri_c < 0.07 or r_c >= f_c)):
+                self.escape_dir = -1
+                self.escape_target_dist = min(
+                    ESCAPE_BACK_DIST, max(0.06, r_c - ESCAPE_REAR_STOP_DIST))
+                # 第 1 次重试保持纯直线后退（绝不甩尾蹭墙）；若第 2 次仍卡且一侧空旷，叠加轻柔撇头角速度
+                self.escape_wz_bias = 0.0
+                if self.nav_retry_count >= 2:
+                    if min(fr_c, ri_c) < 0.06 and l_c > 0.16 and rr_c >= 0.06:
+                        self.escape_wz_bias = 0.18
+                    elif min(fl_c, l_c) < 0.06 and ri_c > 0.16 and rl_c >= 0.06:
+                        self.escape_wz_bias = -0.18
+                self.escape_odom_start = odom
+                self.escape_odom_yaw_start = odom[2]
+                self.escape_phase = 'move'
+                self.escape_elapsed = 0.0
+                self.get_logger().info(
+                    f"激光脱困启动：平稳微退 {self.escape_target_dist*100:.1f}cm "
+                    f"(前={min(f_c,9.99):.2f}m 后={min(r_c,9.99):.2f}m "
+                    f"左前={min(fl_c,9.99):.2f}m 右前={min(fr_c,9.99):.2f}m "
+                    f"wz={self.escape_wz_bias:+.2f})")
+            elif f_c >= ESCAPE_MIN_FRONT_START:
+                self.escape_dir = 1
+                self.escape_target_dist = min(
+                    ESCAPE_FWD_DIST, max(0.05, f_c - ESCAPE_FRONT_STOP_DIST))
+                self.escape_wz_bias = 0.0
+                self.escape_odom_start = odom
+                self.escape_odom_yaw_start = odom[2]
+                self.escape_phase = 'move'
+                self.escape_elapsed = 0.0
+                self.get_logger().info(
+                    f"激光脱困启动：车尾空间偏紧，平稳微进 {self.escape_target_dist*100:.1f}cm "
+                    f"(前={min(f_c,9.99):.2f}m 后={min(r_c,9.99):.2f}m)")
+            else:
+                self.get_logger().warning(
+                    f"脱困自检：前后净空均不足(前={min(f_c,9.99):.2f}m 后={min(r_c,9.99):.2f}m)，"
+                    f"跳过微移直接按原计划重试")
+                self._stop_escape()
+                self.retry_timer = self.create_timer(1.0, self._do_retry)
+            return
+
+        if self.escape_phase == 'move':
+            twist = Twist()
+            odom = self.get_odom_pose()
+            if odom is None or self.escape_odom_start is None:
+                self.cmd_vel_pub.publish(twist)
+                self.escape_phase = 'settle'
+                self.escape_elapsed = 0.0
+                return
+            dx = odom[0] - self.escape_odom_start[0]
+            dy = odom[1] - self.escape_odom_start[1]
+            along = (dx * math.cos(self.escape_odom_yaw_start) +
+                     dy * math.sin(self.escape_odom_yaw_start))
+            travelled = max(0.0, self.escape_dir * along)
+            scan_fresh = (time.monotonic() - self.rear_scan_stamp) < 0.5
+
+            stop_reason = None
+            if scan_fresh and self.escape_dir < 0 and self.rear_min_clearance < ESCAPE_REAR_STOP_DIST:
+                stop_reason = f"车尾激光防撞({self.rear_min_clearance:.2f}m)"
+            elif scan_fresh and self.escape_dir > 0 and self.front_min_clearance < ESCAPE_FRONT_STOP_DIST:
+                stop_reason = f"车头激光防撞({self.front_min_clearance:.2f}m)"
+            elif scan_fresh and self.escape_wz_bias != 0.0 and (
+                    self.right_min_clearance < 0.025 or self.left_min_clearance < 0.025):
+                stop_reason = "侧边激光防撞(<2.5cm)"
+            elif travelled >= self.escape_target_dist:
+                stop_reason = "达到目标脱困位移"
+            elif self.escape_elapsed >= ESCAPE_MAX_MOVE_SEC:
+                stop_reason = "到达脱困安全时限"
+
+            if stop_reason is not None:
+                self.cmd_vel_pub.publish(Twist())
+                self.get_logger().info(
+                    f"激光脱困停稳（{stop_reason}，实际位移={travelled*100:.1f}cm），"
+                    f"等待 {ESCAPE_POST_WAIT_SEC:.1f}s 刷新局部代价地图后重发导航")
+                self.escape_phase = 'settle'
+                self.escape_elapsed = 0.0
+                return
+
+            if self.escape_dir < 0:
+                twist.linear.x = -ESCAPE_BACK_SPEED
+            else:
+                twist.linear.x = ESCAPE_FWD_SPEED
+            if self.escape_wz_bias != 0.0:
+                twist.angular.z = self.escape_wz_bias
+            else:
+                yaw_err = math.atan2(
+                    math.sin(self.escape_odom_yaw_start - odom[2]),
+                    math.cos(self.escape_odom_yaw_start - odom[2]))
+                twist.angular.z = max(-0.15, min(0.15, 0.6 * yaw_err))
+            self.cmd_vel_pub.publish(twist)
+            return
+
+        if self.escape_phase == 'settle':
+            self.cmd_vel_pub.publish(Twist())
+            if self.escape_elapsed >= ESCAPE_POST_WAIT_SEC:
+                self._stop_escape()
+                self._do_retry()
+            return
 
     def _do_retry(self):
         if self.retry_timer is not None and not self.retry_timer.is_canceled():
@@ -1323,6 +1561,8 @@ class GmCommNode(Node):
         self.nav_completed = False
         if self.retry_timer is not None and not self.retry_timer.is_canceled():
             self.retry_timer.cancel()
+        if self.escaping:
+            self._stop_escape()
         self.active_goal_pose = None
         self.nav_retry_count = 0
         self.reverse_goal = None
@@ -1342,6 +1582,8 @@ class GmCommNode(Node):
             self.get_logger().info("取消当前导航任务")
             if self.retry_timer is not None and not self.retry_timer.is_canceled():
                 self.retry_timer.cancel()
+            if self.escaping:
+                self._stop_escape()
             if self.reversing:
                 self._stop_reverse()
             self.navigator.cancelTask()
@@ -1350,7 +1592,9 @@ class GmCommNode(Node):
         self.nav_completed = False
 
     def destroy_node(self):
-        if self.reversing:                                   # 0. 若正在倒车先停车
+        if self.escaping:                                    # 0a. 若正在脱困先停车
+            self._stop_escape()
+        if self.reversing:                                   # 0b. 若正在倒车先停车
             self._stop_reverse()
         if self.navigating:                                 # 1. 停止位置发布
             self.stop_tf_publishing()

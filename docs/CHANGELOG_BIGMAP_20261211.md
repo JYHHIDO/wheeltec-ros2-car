@@ -356,6 +356,27 @@ ssh -t wheeltec@192.168.5.200 "/home/wheeltec/run_gm_logged.sh"
     - **快速回滚至 v2.8.1 参数**：
       `cp -a /home/wheeltec/backup_param_mini_mec_20261215_v281.yaml /home/wheeltec/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml`
 
+20. **`v2.8.3` 导航失败死锁重试前“实时激光微退脱困”兜底（2026-12-15 15:28，Tag `v2.8.3-bigmap-laser-retry-escape`）**
+    - **`v2.8.2` 连续 7 趟实测复盘（`gm_20261215_093502.log` + `nav2_20261215_093448.log`，新图 MD5 `bc1d9288`）**：
+      1. **前 6 趟全部一次通过、0 重试**：`P → 石桥村` 恢复 `11.9s / 14.1s` 笔直过桥（落点误差 `2.2~3.1 cm`，`yaw = 87.3°~87.7°`）；返航回 `P` 正常与封桥动态绕道（`1.40m → 3.70m` 改走横桥）均 0 重试稳稳回库（`yaw = +0.9° / -2.2°`）；`青山村 ↔ 石桥村` 互达 10.2s~11.4s 顺滑通过；
+      2. **定位第 7 趟返航卡死根因**：实车关机前抓到的 `/amcl_pose` 为 `(0.938, -0.478), yaw = +121.5°`（斜桥中段）。叠合地图 `bc1d9288` 实测右前角距内侧白栏杆仅 **`1.2 cm`**，而左侧桥面空余 `26~29 cm`、车尾空余 `17 cm`；因右前角在 `t=0` 落入 `local_costmap` 致命格，MPPI（43 次 `Optimizer fail`）与 Nav2 `BackUp`（18 次 `0.3 ms` 秒报 `Collision Ahead`）均拒绝先挪动 1 mm，形成“贴角死锁”。
+    - **`v2.8.2` 车端备份**：
+      - `/home/wheeltec/backup_gm_comm_node_20261215_v282.py`（MD5 `be5f100c8bff6e178b8f6b9a8fda4f2a`）
+      - `/home/wheeltec/backup_map_20261215_0935_clean/`（今日干净新图 `bc1d928837ba638c2a2afb3a7828efab`）
+      - （`v2.4` 黄金备份与标签仍原封不动）
+    - **本次 `gm_comm_node.py` 升级（新 MD5：`dfceb076f73684dc2e13598adec3af10`）**：
+      - **平时正常行驶 0 干预 / 0 CPU 开销**（`_on_scan` 在 `not (reversing or escaping)` 时直接返回）；
+      - **仅在 Nav2 真正报 `TaskResult.FAILED` 准备重试前介入**（20 Hz 非阻塞状态机 `sense → move → settle → _do_retry`）：
+        - 采集 2~3 帧实时 `/scan`（`r ∈ [0.13, 0.70] m`，每扇区需 ≥ 3 点防单点杂波），评估前/后/左/右及四角净空；
+        - 车尾净空 `≥ 13 cm` 时平稳直线微退 `6~12 cm`（`-0.08 m/s`，第 1 次纯直线绝不甩尾蹭墙；第 2 次重试仍贴边且对侧空旷 `> 16 cm` 时叠加轻柔 `±0.18 rad/s` 撇头），全程实时监测车尾 `< 7 cm` 或侧边 `< 2.5 cm` 即刻刹停；
+        - 车尾受限但车头净空 `≥ 15 cm` 时改为平稳微进 `5~8 cm`（`+0.07 m/s`，实时车头 `< 8 cm` 刹停）；前后均受限时安全跳过不强行挪车；
+        - 停稳后等待 `0.6 s` 让 `local_costmap (6 Hz)` 完成 3~4 帧刷新后再重发 Nav2 目标；同时在 `navigate_to_goal / cancel_navigation / _finish_navigation / destroy_node` 全路径挂接 `_stop_escape()` 防残留。
+    - **验证结果**：
+      - 本地通过 4 项单元测试（第 7 趟实景微退 12cm、实时车尾 7cm 急停、前后受限零移动、`/scan` 扇区提取）；
+      - 实车静默自检（15:28，零移动）：`my_app` 1.4s 编译完成、`Nav2` 7s 激活、`gm_comm_node` 8s 就绪、实时 `/scan` 在 `r_min=0.13` 确认零车体杂波（测得 `P` 点右侧纸箱 `9.9 cm`，前方/左侧/左后均无误报），进程已清空。
+    - **快速回滚至 v2.8.2**：
+      `cp -a /home/wheeltec/backup_gm_comm_node_20261215_v282.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && /home/wheeltec/build_my_app.sh`
+
 ---
 
 ## 六、快速切换 / 回滚指令

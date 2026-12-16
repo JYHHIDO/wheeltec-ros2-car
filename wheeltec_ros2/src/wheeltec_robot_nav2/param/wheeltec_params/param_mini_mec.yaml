@@ -33,7 +33,7 @@ amcl:
     save_pose_rate: 0.5             #将最后估计的姿势和协方差存储到参数服务器的最大速率（Hz）
     sigma_hit: 0.02                 #模型的 z_hit 部分中使用的高斯模型的标准差
     tf_broadcast: true              #将其设置为 false 以防止 amcl 发布全局框架和里程计框架之间的变换
-    transform_tolerance: 0.3        #发布转换的容差
+    transform_tolerance: 1.0        #v2.8.5: 0.3->1.0(Nav2标准默认)，为map->odom提供1.0s有效窗口并放大AMCL雷达等待超时，消除多机联调0x04丢帧雪球（正常0延迟）
     update_min_a: 0.06              #执行过滤器更新之前需要进行旋转运动。
     update_min_d: 0.025             #执行过滤器更新之前需要进行平移运动
     z_hit: 0.7                      #模型的 z_hit 部分的混合权重，所有使用的 z 权重之和必须为 1。
@@ -61,7 +61,7 @@ amcl_rclcpp_node:
 bt_navigator:
   ros__parameters:
     use_sim_time: False
-    transform_tolerance: 0.3 #0.1->0.3 放宽 bt_navigator TF 容差，消除起步 17~65ms 外推卡顿
+    transform_tolerance: 0.5 #v2.8.5: 0.3->0.5 放宽 bt_navigator TF 容差，抗多机Wi-Fi/DDS抖动
     goal_reached_tol: 0.25 #接受姿势作为目标的容忍度(m)
     global_frame: map
     robot_base_frame: base_footprint
@@ -141,7 +141,7 @@ controller_server:
       iteration_count: 1 #迭代次数
       prune_distance: 1.5 #路径上距离机器人最近点的距离（米）
       enforce_path_inversion: false
-      transform_tolerance: 0.3 #放宽 TF 容差，消除 5~7ms 外推报错
+      transform_tolerance: 0.5 #v2.8.5: 0.3->0.5 放宽 MPPI TF 容差，消除 EKF 10Hz 节拍间隙外推报错
       temperature: 0.3 #根据成本选择轨迹，0表示使用成本最佳的控制，巨大的值将导致仅取所有轨迹的平均值而不考虑成本。
       gamma: 0.015 #平滑度（高）和低能耗（低）之间的权衡,保持默认值
       motion_model: "DiffDrive" #统一回纯差速模型（MPPI与velocity_smoother一致，避免横移打滑冲出地图）
@@ -227,7 +227,7 @@ local_costmap:
       publish_frequency: 2.0 #将成本图发布到话题的频率
       global_frame: odom_combined      #全局框架
       robot_base_frame: base_footprint #机器人底座框架
-      transform_tolerance: 0.3         #与 bt_navigator/MPPI 对齐，消除 TF 外推报错
+      transform_tolerance: 0.6         #v2.8.5: 0.3->0.6 放大激光MessageFilter等待超时且严格<AMCL(1.0s)，正常0延迟
       use_sim_time: False  #仿真时间
       rolling_window: true #成本地图是否应随机器人基座框架滚动
       width: 2             #代价地图的宽度（m）
@@ -276,7 +276,7 @@ global_costmap:
       publish_frequency: 1.0            #将成本图发布到话题的频率
       global_frame: map                 #全局框架
       robot_base_frame: base_footprint  #机器人底座框架
-      transform_tolerance: 0.3          #与 bt_navigator/MPPI 对齐，消除 TF 外推报错
+      transform_tolerance: 0.6          #v2.8.5: 0.3->0.6 严格<AMCL(1.0s)留出0.4s余量，打破0.3 vs 0.3零余量丢帧死锁
       use_sim_time: False               #仿真时间 
       # robot_radius: 0.27  # 已停用：矩形车体使用 footprint
       footprint: "[ [-0.1400, -0.1160], [-0.1400, 0.1160], [0.1400, 0.1160], [0.1400, -0.1160] ]"  # 长0.28m，宽0.232m；保留base_footprint前后偏移
@@ -369,7 +369,7 @@ behavior_server: #v2.6: 启用并显式指定 odom_combined/base_footprint，修
       plugin: "nav2_behaviors/Wait"
     global_frame: odom_combined
     robot_base_frame: base_footprint
-    transform_tolerance: 0.3 #与其余Nav2节点对齐
+    transform_tolerance: 0.5 #v2.8.5: 0.3->0.5 与其余Nav2节点对齐
     use_sim_time: False
     simulate_ahead_time: 1.0 #适配2.5m小场地，倒车0.08m/s时前瞻8cm安全检测
     max_rotational_vel: 0.5  #最大旋转速度（弧度/秒）

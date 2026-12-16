@@ -404,6 +404,29 @@ ssh -t wheeltec@192.168.5.200 "/home/wheeltec/run_gm_logged.sh"
       - **电脑端**：`/home/kekeke/桌面/大图小车/黄金版本备份_v2.8.4_20261215/`（含快照、`.tar.gz`、黄金地图标注图 `黄金地图_20261215_0935.png` 与 16 趟验收日志）；
       - **GitHub**：同步干净地图 `bc1d9288` 与档案文档 `docs/GOLDEN_VERSION_v2.8.4.md`，推送黄金里程碑标签 **`v2.8.4-GOLDEN-bigmap-verified`**。
 
+23. **`v2.8.5` 多机联调 TF 容差分层加固 + 返航安全区/掉头航向复核精修 + 日志逐行实时落盘（2026-12-16 11:46，Tag `v2.8.5-bigmap-tf-hardening-and-park-polish`）**
+    - **2026-12-16 上午两轮实测复盘（`10:32` 多机机械臂联调 + `11:04` 重启后单机往返）**：
+      1. **`10:32` 联调日志（`nav2_20261216_103237.log` 3.55 MB / `gm_20261216_103252.log`）**：去程到达石桥村（`3.3 cm`）静置 2 分 48 秒后，因 `amcl`、`global_costmap`、`local_costmap` 的 `transform_tolerance` 全为 `0.3 s`（零余量且 Humble `tf2_ros::MessageFilter` 直接用该值作 `buffer_timeout_`），在多机联调（`.5` 控制台 + `.9/.4` 机械臂）扰动下于 `10:37:11` 触发 12,000+ 条 `0.303 s` 激光丢帧雪球，导致 `map→odom_combined` 停更并连续上报 14 轮 `错误码=0x04`，最终 `10:51` 返航卡死。
+      2. **`11:04` 往返日志（`python3_455_1797390265184.log`）**：重启后往返 2/2 全部成功（去程石桥村 `23.0 s / 1.4 cm / +87.5°`、静置 3 分 13 秒零丢帧、返航回 `P` `25.5 s / 3.1 cm / -8.0°`），但暴露出两个可精修点：
+         - 返航预瞄 `(0.40, +0.08)` 的 `12 cm` Nav2 到位圈下沿可落至 `(0.287, +0.019)` 直接判 `SUCCEEDED` 提前掉头，且原地 180° 旋转麦轮引入约 `7°` 里程计航向漂移未复核，致终态 `yaw = -8.0°`；
+         - 车端 `mawk 1.3.4` 默认 4 KB 输入缓冲，导致 `gm_*.log` / `nav2_*.log` 停止进程时尾部 1~3 KB 日志未及时落盘。
+    - **`v2.8.4` 车端前置备份（两份黄金备份原封未动）**：
+      - `/home/wheeltec/backup_param_mini_mec_20261216_v284.yaml`（MD5 `5efb43751e6e55fc42ae02dd1011e6ab`）
+      - `/home/wheeltec/backup_gm_comm_node_20261216_v284.py`（MD5 `f08f9b586be4a4181159fdbf99e2e733`）
+      - `/home/wheeltec/backup_run_gm_logged_20261216_v284.sh`（MD5 `0cc3ff8bbe33d57de2192c0023f8aa5e`）
+      - `/home/wheeltec/backup_run_nav2_logged_20261216_v284.sh`（MD5 `eac49d6d7785d52541c7990a5cb03237`）
+    - **本次 4 文件精准加固（所有运动/膨胀/MPPI/足迹/安全行为树参数与 `v2.8.4-GOLDEN` 保持 100% 一致）**：
+      - **`param_mini_mec.yaml`**（新 MD5：`ba1afd4672116635b26bfc21b1fb42e4`）：分层放宽 `transform_tolerance`——`amcl: 0.3 → 1.0`（Nav2 Humble 默认值，留出 `1.0 s` 有效窗口与等待超时，正常零延迟）、`local_costmap / global_costmap: 0.3 → 0.6`（严格小于 AMCL 留出 `0.4 s` 裕量，彻底打破 `0.3 vs 0.3` 丢帧死锁）、`bt_navigator / FollowPath / behavior_server: 0.3 → 0.5`。
+      - **`gm_comm_node.py`**（新 MD5：`4b0471813f2aa0ef53d7383d9e5f76ee`）：
+        1. 基站返航预瞄微调为 `(0.43, +0.11)`（`REVERSE_PRE_OFFSET: 0.40 → 0.43`、`HOME_REVERSE_PRE_Y: 0.08 → 0.11`），保证 Nav2 `12 cm` 到位圈全程留在 `x ≥ 0.31 m, y ≥ -0.01 m` 安全开阔区（两版地图旋转净空均 `> 22 cm`）；
+        2. 掉头摆正完成后新增**一次 AMCL 航向复核**（`reverse_align_rechecked`）：若原地旋转引入 `4.6° ~ 28.6°`（`0.08 ~ 0.50 rad`）里程计漂移则执行单次精调补偿再直线倒车，正常 `≤ 4.6°` 零耗时直接进入倒车。
+      - **`run_gm_logged.sh`**（新 MD5：`1165806b866faf401fe4bd2e883edc56`）与 **`run_nav2_logged.sh`**（新 MD5：`b598d9c6510b565f97f492b1f82ef249`）：将 `awk` 改为 `awk -W interactive`，彻底消除 `mawk` 4 KB 缓冲导致的日志延迟与尾部丢行。
+    - **验证结果**：
+      - 本地通过 YAML/语法/核心安全不变量检查 + 5 组航向复核状态机单测；
+      - 实车静态零轮动验证（11:45）：`my_app` 1.39s 编译、`Nav2` 5s 激活、`ros2 param get` 逐项确认 6 个 `transform_tolerance`（`1.0 / 0.6 / 0.5`）实时生效、`gm_comm_node` 7s 就绪并实时逐行落盘（`@(0.43,+0.11)`、`2162 B < 4096 B` 即刻可见）、`MF drops = 0 / ERROR = 0`，自检进程与临时日志已清空。
+    - **快速回滚至 `v2.8.4-GOLDEN`**：
+      `/home/wheeltec/GOLDEN_BACKUP_20261215_bigmap_v284_verified/RESTORE_GOLDEN.sh`（或单独恢复 `backup_*_20261216_v284.*` 并执行 `/home/wheeltec/build_my_app.sh`）。
+
 ---
 
 ## 六、快速切换 / 回滚指令

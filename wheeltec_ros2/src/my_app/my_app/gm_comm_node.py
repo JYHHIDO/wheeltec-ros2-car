@@ -90,8 +90,8 @@ POINT_RADIUS = 0.20              # v2.8.4: 任务点判定半径 0.08->0.20m(20c
 
 # 倒车入库参数（v2.8 默认对石桥村、青山村、基站 P 全部启用开阔处掉头朝外 + 直线倒车入库）：
 # 先到目标/返航点正前方开阔处对正朝外，再直线倒车进入中心，全程带实时激光后防撞保护。
-REVERSE_PRE_OFFSET = 0.40        # v2.8: 基站 P 前方 40cm 开阔点 (0.40, +0.08)，净空 48.1cm
-HOME_REVERSE_PRE_Y = 0.08        # v2.8: 返航预瞄向左侧空旷(+y)偏 8cm，彻底避开桥侧切入时偏进右侧传送带
+REVERSE_PRE_OFFSET = 0.43        # v2.8.5: 0.40->0.43m，基站 P 前方 43cm 开阔点 (0.43, +0.11)，确保 Nav2 12cm 到位圈全程保持在 x>=0.31m
+HOME_REVERSE_PRE_Y = 0.11        # v2.8.5: 0.08->0.11m，返航预瞄再偏左 3cm，杜绝 Nav2 提前 SUCCEEDED 落在偏右侧掉头
 HOME_CENTERLINE_Y = 0.01         # v2.8.4: 0.02->0.01m，既贴近基站中心提高回库精度，又保留 1cm 避让传送带裕量
 SHIQIAO_REVERSE_PRE_OFFSET = 0.38   # v2.8: 石桥村前 38cm 开阔广场 (1.68, -0.60)，净空 ~38cm
 QINGSHAN_REVERSE_PRE_OFFSET = 0.35  # v2.8: 青山村前 35cm 开阔处 (1.63, +0.65)，净空 ~37cm
@@ -160,6 +160,7 @@ class GmCommNode(Node):
         self.reverse_approach_yaw = None
         self.reverse_aligned = False
         self.reverse_align_ok_count = 0
+        self.reverse_align_rechecked = False
         self.reverse_line_yaw = None
         self.reverse_pre_goal = None
         self.reverse_align_elapsed = 0.0
@@ -899,6 +900,7 @@ class GmCommNode(Node):
         self.reverse_odom_target_yaw = 0.0
         self.reverse_target_distance = 0.0
         self.reverse_align_elapsed = 0.0
+        self.reverse_align_rechecked = False
 
         # 创建目标位姿
         goal_pose = PoseStamped()
@@ -1339,6 +1341,7 @@ class GmCommNode(Node):
         self.reversing = True
         self.reverse_aligned = False
         self.reverse_align_ok_count = 0
+        self.reverse_align_rechecked = False
         self.reverse_elapsed = 0.0
         self.reverse_align_elapsed = 0.0
         self.reverse_lat0 = 0.0
@@ -1398,6 +1401,7 @@ class GmCommNode(Node):
         self.reversing = False
         self.reverse_aligned = False
         self.reverse_align_ok_count = 0
+        self.reverse_align_rechecked = False
         self.reverse_line_yaw = None
         self.reverse_odom_start = None
         self.reverse_odom_yaw_start = 0.0
@@ -1427,12 +1431,32 @@ class GmCommNode(Node):
                     self.reverse_align_ok_count += 1
                 twist.angular.z = 0.0
                 if self.reverse_align_ok_count >= 3:
+                    map_now = self.get_current_pose()
+                    # v2.8.5: 原地 180°/90° 掉头完成后做一次 AMCL 航向复核，
+                    # 若麦轮旋转引入 >4.6°(0.08rad) 里程计漂移则立即单次补偿微调，防止斜着倒车入库
+                    if (not self.reverse_align_rechecked and
+                            self.reverse_align_elapsed < 10.0 and
+                            map_now is not None and
+                            self.reverse_approach_yaw is not None):
+                        map_yaw_err = math.atan2(
+                            math.sin(self.reverse_approach_yaw - map_now[2]),
+                            math.cos(self.reverse_approach_yaw - map_now[2]))
+                        self.reverse_align_rechecked = True
+                        if 0.08 < abs(map_yaw_err) <= 0.50:
+                            self.reverse_align_ok_count = 0
+                            self.reverse_odom_target_yaw = math.atan2(
+                                math.sin(odom[2] + map_yaw_err),
+                                math.cos(odom[2] + map_yaw_err))
+                            self.get_logger().info(
+                                f"摆正后 AMCL 航向复核偏差 {math.degrees(map_yaw_err):+.1f}deg，"
+                                f"执行单次补偿精调至 odom目标角={math.degrees(self.reverse_odom_target_yaw):.1f}deg")
+                            self.cmd_vel_pub.publish(twist)
+                            return
                     self.reverse_odom_start = odom
                     self.reverse_odom_yaw_start = odom[2]
                     self.reverse_aligned = True
                     self.reverse_elapsed = 0.0
                     # 摆正完成后用最新 map 位姿刷新精确纵向倒车距离与相对目标中轴线的初始横向偏移
-                    map_now = self.get_current_pose()
                     if map_now is not None and self.reverse_goal is not None:
                         ay = self.reverse_approach_yaw if self.reverse_approach_yaw is not None else 0.0
                         along_dist = ((map_now[0] - self.reverse_goal[0]) * math.cos(ay) +
@@ -1577,6 +1601,7 @@ class GmCommNode(Node):
         self.reverse_odom_target_yaw = 0.0
         self.reverse_target_distance = 0.0
         self.reverse_align_elapsed = 0.0
+        self.reverse_align_rechecked = False
         self.stop_tf_publishing()
         self.navigating = False
 

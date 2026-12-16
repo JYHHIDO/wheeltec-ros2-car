@@ -99,6 +99,18 @@ REVERSE_TRIGGER_RADIUS = 0.15
 SHIQIAO_APPROACH_YAW = math.pi / 2.0
 QINGSHAN_APPROACH_YAW = -math.pi / 2.0
 
+# v2.8.6 三段式 AMCL 闭环精倒车参数 (align -> reverse -> final_trim)
+REVERSE_ALIGN_TOL = 0.032            # 阶段1摆正容差 (~1.8°)，由 0.06(3.4°) 收紧近一倍
+REVERSE_ALIGN_SETTLE_TICKS = 6       # 停转后静置 0.30s (6×50ms) 等 AMCL 彻底稳住再复核/取距
+REVERSE_RECHECK_MIN = 0.032          # 阶段1停稳后 AMCL 航向复核阈值 (~1.8°)
+REVERSE_RECHECK_MAX = 0.50           # AMCL 复核上限 (~28.6°)，防止异常跳变乱转
+REVERSE_STRAIGHT_DIST = 0.12         # 阶段2末端 12cm 将横向纠偏置零，专心锁死目标航向
+REVERSE_FINAL_TRIM_START = 0.035     # 阶段3收尾精摆直触发阈值 (~2.0°)，<=2° 零耗时直接结束
+REVERSE_FINAL_TRIM_TOL = 0.026       # 阶段3收尾精摆直目标容差 (~1.5°)
+REVERSE_FINAL_TRIM_MAX_ERR = 0.35    # 阶段3最大允许原地修角 (~20°)
+REVERSE_FINAL_TRIM_TIMEOUT = 2.5     # 阶段3硬超时 (s)
+REVERSE_FINAL_TRIM_MIN_CLEAR = 0.04  # 阶段3雷达侧/后最低安全净空 (4cm)
+
 # 激光雷达安装外参 (mini_mec.base_to_laser) 与倒车防撞保护 (v2.8)
 LASER_OFFSET_X = 0.03163
 LASER_OFFSET_Y = 0.00009
@@ -158,9 +170,14 @@ class GmCommNode(Node):
         self.reverse_odom_target_yaw = 0.0
         self.reverse_target_distance = 0.0
         self.reverse_approach_yaw = None
+        self.reverse_phase = 'idle'
         self.reverse_aligned = False
         self.reverse_align_ok_count = 0
-        self.reverse_align_rechecked = False
+        self.reverse_align_recheck_count = 0
+        self.reverse_trim_elapsed = 0.0
+        self.reverse_trim_settle_ticks = 0
+        self.reverse_trim_active = False
+        self.reverse_trim_ok_count = 0
         self.reverse_line_yaw = None
         self.reverse_pre_goal = None
         self.reverse_align_elapsed = 0.0
@@ -605,11 +622,12 @@ class GmCommNode(Node):
                 right_lim = -0.35 if self.escaping else -0.22
                 if -0.145 <= bx <= 0.145 and right_lim <= by < -0.116:
                     right_clearances.append(-0.116 - by)
+                left_lim = 0.35 if self.escaping else 0.22
+                if -0.145 <= bx <= 0.145 and 0.116 < by <= left_lim:
+                    left_clearances.append(by - 0.116)
                 if self.escaping:
                     if bx > CAR_FRONT_X + 0.005 and abs(by) <= CAR_HALF_WIDTH:
                         front_clearances.append(bx - CAR_FRONT_X)
-                    if -0.145 <= bx <= 0.145 and 0.116 < by <= 0.35:
-                        left_clearances.append(by - 0.116)
                     # 仅统计车体物理轮廓外侧的四角点，避免车身内部干扰
                     ex = max(0.0, abs(bx) - 0.140)
                     ey = max(0.0, abs(by) - 0.116)
@@ -633,9 +651,9 @@ class GmCommNode(Node):
 
         self.rear_min_clearance = _robust_min(rear_clearances)
         self.right_min_clearance = _robust_min(right_clearances)
+        self.left_min_clearance = _robust_min(left_clearances)
         if self.escaping:
             self.front_min_clearance = _robust_min(front_clearances)
-            self.left_min_clearance = _robust_min(left_clearances)
             self.fl_min_clearance = _robust_min(fl_clearances)
             self.fr_min_clearance = _robust_min(fr_clearances)
             self.rl_min_clearance = _robust_min(rl_clearances)
@@ -900,7 +918,12 @@ class GmCommNode(Node):
         self.reverse_odom_target_yaw = 0.0
         self.reverse_target_distance = 0.0
         self.reverse_align_elapsed = 0.0
-        self.reverse_align_rechecked = False
+        self.reverse_phase = 'idle'
+        self.reverse_align_recheck_count = 0
+        self.reverse_trim_elapsed = 0.0
+        self.reverse_trim_settle_ticks = 0
+        self.reverse_trim_active = False
+        self.reverse_trim_ok_count = 0
 
         # 创建目标位姿
         goal_pose = PoseStamped()
@@ -1335,18 +1358,24 @@ class GmCommNode(Node):
         self.set_status(DEV_STATUS_IDLE, 0 if nav_ok else ERR_OTHER)
 
     def start_reversing(self):
-        """基于 AMCL map 朝向换算 odom 目标角（消除长程里程计漂移），启动直线倒车入库。"""
+        """v2.8.6: 启动三段式 AMCL 闭环精倒车入库 (align -> reverse -> final_trim)。"""
         if self.nav_monitor_timer and not self.nav_monitor_timer.is_canceled():
             self.nav_monitor_timer.cancel()
         self.reversing = True
+        self.reverse_phase = 'align'
         self.reverse_aligned = False
         self.reverse_align_ok_count = 0
-        self.reverse_align_rechecked = False
+        self.reverse_align_recheck_count = 0
+        self.reverse_trim_elapsed = 0.0
+        self.reverse_trim_settle_ticks = 0
+        self.reverse_trim_active = False
+        self.reverse_trim_ok_count = 0
         self.reverse_elapsed = 0.0
         self.reverse_align_elapsed = 0.0
         self.reverse_lat0 = 0.0
         self.rear_min_clearance = float('inf')
         self.right_min_clearance = float('inf')
+        self.left_min_clearance = float('inf')
         self.rear_scan_stamp = 0.0
         odom = self.get_odom_pose()
         map_pose = self.get_current_pose()
@@ -1399,17 +1428,34 @@ class GmCommNode(Node):
         if self.reverse_timer and not self.reverse_timer.is_canceled():
             self.reverse_timer.cancel()
         self.reversing = False
+        self.reverse_phase = 'idle'
         self.reverse_aligned = False
         self.reverse_align_ok_count = 0
-        self.reverse_align_rechecked = False
+        self.reverse_align_recheck_count = 0
+        self.reverse_trim_elapsed = 0.0
+        self.reverse_trim_settle_ticks = 0
+        self.reverse_trim_active = False
+        self.reverse_trim_ok_count = 0
         self.reverse_line_yaw = None
         self.reverse_odom_start = None
         self.reverse_odom_yaw_start = 0.0
         self.reverse_odom_target_yaw = 0.0
         self.reverse_target_distance = 0.0
 
+    def _complete_reverse_arrival(self):
+        """倒车入库收尾：停稳、播报到达语音并切回待机。"""
+        self._stop_reverse()
+        self.nav_completed = True
+        if self.current_task_name == '青山村':
+            self.send_voice_command(0x00, 0x05)
+        elif self.current_task_name == '石桥村':
+            self.send_voice_command(0x00, 0x06)
+        self.reverse_goal = None
+        self._finish_navigation()
+        self.set_status(DEV_STATUS_IDLE, 0)
+
     def reverse_control(self):
-        """所有摆正与倒车都只使用 odom_combined。"""
+        """v2.8.6 三段式 AMCL 闭环精倒车：align(停稳+1.8°精摆正) -> reverse(AMCL+odom融合闭环,末端12cm纯拉直) -> final_trim(到点<=1.5°收尾精摆直)。"""
         if not self.reversing or self.reverse_goal is None:
             return
         twist = Twist()
@@ -1418,47 +1464,50 @@ class GmCommNode(Node):
             self.cmd_vel_pub.publish(twist)
             return
 
-        if not self.reverse_aligned:
+        scan_fresh = (time.monotonic() - self.rear_scan_stamp) < 0.5
+        ay = self.reverse_approach_yaw if self.reverse_approach_yaw is not None else 0.0
+
+        # -------- 阶段 1：开阔区原地精摆正 + 0.30s 停稳 AMCL 复核 --------
+        if self.reverse_phase == 'align':
             self.reverse_align_elapsed += 0.05
             err = math.atan2(math.sin(self.reverse_odom_target_yaw - odom[2]),
                              math.cos(self.reverse_odom_target_yaw - odom[2]))
-            if abs(err) <= 0.06 or self.reverse_align_elapsed >= 12.0:
+            if abs(err) <= REVERSE_ALIGN_TOL or self.reverse_align_elapsed >= 12.0:
                 if self.reverse_align_elapsed >= 12.0:
                     self.get_logger().warning(
                         f"摆正超时(12s, 残余误差={math.degrees(err):.1f}deg)，按当前朝向进入直线倒车")
-                    self.reverse_align_ok_count = 3
+                    self.reverse_align_ok_count = REVERSE_ALIGN_SETTLE_TICKS
                 else:
                     self.reverse_align_ok_count += 1
                 twist.angular.z = 0.0
-                if self.reverse_align_ok_count >= 3:
+                if self.reverse_align_ok_count >= REVERSE_ALIGN_SETTLE_TICKS:
                     map_now = self.get_current_pose()
-                    # v2.8.5: 原地 180°/90° 掉头完成后做一次 AMCL 航向复核，
-                    # 若麦轮旋转引入 >4.6°(0.08rad) 里程计漂移则立即单次补偿微调，防止斜着倒车入库
-                    if (not self.reverse_align_rechecked and
+                    if (self.reverse_align_recheck_count < 2 and
                             self.reverse_align_elapsed < 10.0 and
                             map_now is not None and
                             self.reverse_approach_yaw is not None):
                         map_yaw_err = math.atan2(
-                            math.sin(self.reverse_approach_yaw - map_now[2]),
-                            math.cos(self.reverse_approach_yaw - map_now[2]))
-                        self.reverse_align_rechecked = True
-                        if 0.08 < abs(map_yaw_err) <= 0.50:
+                            math.sin(ay - map_now[2]),
+                            math.cos(ay - map_now[2]))
+                        if REVERSE_RECHECK_MIN < abs(map_yaw_err) <= REVERSE_RECHECK_MAX:
+                            self.reverse_align_recheck_count += 1
                             self.reverse_align_ok_count = 0
                             self.reverse_odom_target_yaw = math.atan2(
                                 math.sin(odom[2] + map_yaw_err),
                                 math.cos(odom[2] + map_yaw_err))
                             self.get_logger().info(
-                                f"摆正后 AMCL 航向复核偏差 {math.degrees(map_yaw_err):+.1f}deg，"
-                                f"执行单次补偿精调至 odom目标角={math.degrees(self.reverse_odom_target_yaw):.1f}deg")
+                                f"摆正停稳后 AMCL 航向复核偏差 {math.degrees(map_yaw_err):+.1f}deg "
+                                f"(第{self.reverse_align_recheck_count}次)，精调至 "
+                                f"odom目标角={math.degrees(self.reverse_odom_target_yaw):.1f}deg")
                             self.cmd_vel_pub.publish(twist)
                             return
                     self.reverse_odom_start = odom
                     self.reverse_odom_yaw_start = odom[2]
                     self.reverse_aligned = True
+                    self.reverse_phase = 'reverse'
                     self.reverse_elapsed = 0.0
-                    # 摆正完成后用最新 map 位姿刷新精确纵向倒车距离与相对目标中轴线的初始横向偏移
+                    # 停稳后用最新收敛的 map 位姿刷新精确纵向倒车距离与相对目标中轴线的初始横向偏移
                     if map_now is not None and self.reverse_goal is not None:
-                        ay = self.reverse_approach_yaw if self.reverse_approach_yaw is not None else 0.0
                         along_dist = ((map_now[0] - self.reverse_goal[0]) * math.cos(ay) +
                                       (map_now[1] - self.reverse_goal[1]) * math.sin(ay))
                         self.reverse_target_distance = max(0.0, min(0.60, along_dist))
@@ -1467,21 +1516,95 @@ class GmCommNode(Node):
                                    else self.reverse_goal[1])
                         self.reverse_lat0 = (-(map_now[0] - tx_line) * math.sin(ay) +
                                              (map_now[1] - ty_line) * math.cos(ay))
+                        map_yaw_deg = math.degrees(map_now[2])
                     else:
                         self.reverse_lat0 = 0.0
+                        map_yaw_deg = float('nan')
                     self.get_logger().info(
                         f"车头已稳定摆正 odom_yaw={math.degrees(odom[2]):.1f}deg "
-                        f"(用时{self.reverse_align_elapsed:.1f}s)，倒车距离={self.reverse_target_distance:.3f}m "
-                        f"初始中轴横向偏移={self.reverse_lat0:+.3f}m，开始直线倒车")
+                        f"map_yaw={map_yaw_deg:.1f}deg (用时{self.reverse_align_elapsed:.1f}s)，"
+                        f"倒车距离={self.reverse_target_distance:.3f}m "
+                        f"初始中轴横向偏移={self.reverse_lat0:+.3f}m，开始闭环倒车")
             else:
                 self.reverse_align_ok_count = 0
-                raw_w = max(-0.65, min(0.65, 1.2 * err))
-                if abs(raw_w) < 0.18:
-                    raw_w = math.copysign(0.18, err)
+                raw_w = max(-0.65, min(0.65, 1.3 * err))
+                min_w = 0.16 if abs(err) < 0.09 else 0.18
+                if abs(raw_w) < min_w:
+                    raw_w = math.copysign(min_w, err)
                 twist.angular.z = raw_w
             self.cmd_vel_pub.publish(twist)
             return
 
+        # -------- 阶段 3：到点后原地收尾精摆直（仅偏角 >2° 且雷达安全时轻调至 <=1.5°） --------
+        if self.reverse_phase == 'final_trim':
+            if not self.reverse_trim_active:
+                self.reverse_trim_settle_ticks += 1
+                self.cmd_vel_pub.publish(twist)
+                if self.reverse_trim_settle_ticks < 4:
+                    return
+                map_now = self.get_current_pose()
+                if map_now is None or self.reverse_approach_yaw is None:
+                    self._complete_reverse_arrival()
+                    return
+                map_yaw_err = math.atan2(
+                    math.sin(ay - map_now[2]),
+                    math.cos(ay - map_now[2]))
+                if (abs(map_yaw_err) <= REVERSE_FINAL_TRIM_START or
+                        abs(map_yaw_err) > REVERSE_FINAL_TRIM_MAX_ERR):
+                    self._complete_reverse_arrival()
+                    return
+                side_clear = min(self.rear_min_clearance, self.left_min_clearance,
+                                 self.right_min_clearance)
+                if scan_fresh and side_clear < REVERSE_FINAL_TRIM_MIN_CLEAR:
+                    self.get_logger().info(
+                        f"收尾精摆直跳过：侧/后净空 {side_clear:.3f}m "
+                        f"(<{REVERSE_FINAL_TRIM_MIN_CLEAR:.2f}m)，保持安全停位")
+                    self._complete_reverse_arrival()
+                    return
+                self.reverse_trim_active = True
+                self.reverse_trim_elapsed = 0.0
+                self.reverse_trim_ok_count = 0
+                self.get_logger().info(
+                    f"启动到点收尾精摆直：AMCL航向偏差={math.degrees(map_yaw_err):+.1f}deg")
+                return
+
+            self.reverse_trim_elapsed += 0.05
+            side_clear = min(self.rear_min_clearance, self.left_min_clearance,
+                             self.right_min_clearance)
+            if scan_fresh and side_clear < REVERSE_FINAL_TRIM_MIN_CLEAR:
+                self.get_logger().warning(
+                    f"收尾精摆直中侧/后净空偏紧 ({side_clear:.3f}m)，立即平稳停车")
+                self._complete_reverse_arrival()
+                return
+            map_now = self.get_current_pose()
+            if map_now is None:
+                self._complete_reverse_arrival()
+                return
+            map_yaw_err = math.atan2(
+                math.sin(ay - map_now[2]),
+                math.cos(ay - map_now[2]))
+            if (abs(map_yaw_err) <= REVERSE_FINAL_TRIM_TOL or
+                    self.reverse_trim_elapsed >= REVERSE_FINAL_TRIM_TIMEOUT):
+                self.cmd_vel_pub.publish(twist)
+                if self.reverse_trim_elapsed >= REVERSE_FINAL_TRIM_TIMEOUT:
+                    self.reverse_trim_ok_count = 2
+                else:
+                    self.reverse_trim_ok_count += 1
+                if self.reverse_trim_ok_count >= 2:
+                    self.get_logger().info(
+                        f"收尾精摆直完成，残余航向偏差={math.degrees(map_yaw_err):+.1f}deg，"
+                        f"用时={self.reverse_trim_elapsed:.1f}s")
+                    self._complete_reverse_arrival()
+                return
+            self.reverse_trim_ok_count = 0
+            raw_w = max(-0.35, min(0.35, 1.8 * map_yaw_err))
+            if abs(raw_w) < 0.17:
+                raw_w = math.copysign(0.17, map_yaw_err)
+            twist.angular.z = raw_w
+            self.cmd_vel_pub.publish(twist)
+            return
+
+        # -------- 阶段 2：AMCL + odom 融合闭环平稳倒车（末端 12cm 专心锁航向拉直） --------
         dx = odom[0] - self.reverse_odom_start[0]
         dy = odom[1] - self.reverse_odom_start[1]
         c = math.cos(self.reverse_odom_yaw_start)
@@ -1505,70 +1628,93 @@ class GmCommNode(Node):
             self._finish_navigation()
             self.set_status(DEV_STATUS_IDLE, ERR_OTHER)
             return
+
         travelled = max(0.0, -along)
-        remaining = max(0.0, self.reverse_target_distance - travelled)
+        odom_remaining = max(0.0, self.reverse_target_distance - travelled)
+        odom_lat_total = self.reverse_lat0 + lateral_signed
+        odom_yaw_err = math.atan2(math.sin(self.reverse_odom_yaw_start - odom[2]),
+                                  math.cos(self.reverse_odom_yaw_start - odom[2]))
+
+        # AMCL 实时闭环融合（带跳变保护；TF 异常或跳变时自动平滑回退到 odom）
+        remaining = odom_remaining
+        lat_total = odom_lat_total
+        yaw_err = odom_yaw_err
+        map_now = self.get_current_pose()
+        if map_now is not None and self.reverse_goal is not None:
+            map_rem_raw = ((map_now[0] - self.reverse_goal[0]) * math.cos(ay) +
+                           (map_now[1] - self.reverse_goal[1]) * math.sin(ay))
+            tx_line = self.reverse_goal[0]
+            ty_line = (HOME_CENTERLINE_Y if self.reverse_goal == POINT_HOME
+                       else self.reverse_goal[1])
+            map_lat = (-(map_now[0] - tx_line) * math.sin(ay) +
+                       (map_now[1] - ty_line) * math.cos(ay))
+            map_yaw_err = math.atan2(math.sin(ay - map_now[2]),
+                                     math.cos(ay - map_now[2]))
+            yaw_diff_check = abs(math.atan2(
+                math.sin(map_yaw_err - odom_yaw_err),
+                math.cos(map_yaw_err - odom_yaw_err)))
+            if (abs(map_rem_raw - odom_remaining) <= 0.15 and
+                    abs(map_lat - odom_lat_total) <= 0.12 and
+                    yaw_diff_check <= 0.35):
+                remaining = max(0.0, map_rem_raw)
+                lat_total = map_lat
+                yaw_err = map_yaw_err
+
         self.reverse_elapsed += 0.05
         target_dist = self.reverse_target_distance
-        # v2.8: 全点位倒车实时雷达防撞保护（车尾<6cm 提前平稳停车；基站P右侧<2.5cm 防蹭传送带柱子急停）
-        scan_fresh = (time.monotonic() - self.rear_scan_stamp) < 0.5
+        # v2.8: 全点位倒车实时雷达防撞保护（触发后直接安全停车，不进入收尾旋转）
         if scan_fresh and self.rear_min_clearance < REVERSE_REAR_STOP_DIST:
-            self._stop_reverse()
-            self.nav_completed = True
-            if self.current_task_name == '青山村':
-                self.send_voice_command(0x00, 0x05)
-            elif self.current_task_name == '石桥村':
-                self.send_voice_command(0x00, 0x06)
             self.get_logger().warning(
                 f"雷达后防撞触发：车尾距后方障碍仅 {self.rear_min_clearance:.3f}m "
                 f"(<{REVERSE_REAR_STOP_DIST:.2f}m)，平稳提前停车 "
                 f"(已倒车 {travelled:.3f}m / 目标 {target_dist:.3f}m)")
-            self.reverse_goal = None
-            self._finish_navigation()
-            self.set_status(DEV_STATUS_IDLE, 0)
+            self._complete_reverse_arrival()
             return
         if (self.reverse_goal == POINT_HOME and scan_fresh and
                 self.right_min_clearance < REVERSE_RIGHT_STOP_DIST):
-            self._stop_reverse()
-            self.nav_completed = True
             self.get_logger().warning(
                 f"基站右侧雷达防撞触发：车右侧距传送带/栏杆仅 {self.right_min_clearance:.3f}m "
                 f"(<{REVERSE_RIGHT_STOP_DIST:.3f}m)，立即平稳停车防蹭柱子 "
                 f"(已倒车 {travelled:.3f}m / 目标 {target_dist:.3f}m)")
-            self.reverse_goal = None
-            self._finish_navigation()
-            self.set_status(DEV_STATUS_IDLE, 0)
+            self._complete_reverse_arrival()
             return
-        if remaining <= 0.010 or self.reverse_elapsed >= 12.0:
-            self._stop_reverse()
-            self.nav_completed = True
-            if self.current_task_name == '青山村':
-                self.send_voice_command(0x00, 0x05)
-            elif self.current_task_name == '石桥村':
-                self.send_voice_command(0x00, 0x06)
+        if (remaining <= 0.010 or
+                travelled >= target_dist + 0.10 or
+                self.reverse_elapsed >= 12.0):
+            self.cmd_vel_pub.publish(twist)
             self.get_logger().info(
-                f"odom直线倒车完成，目标距离={target_dist:.3f}m "
-                f"实际位移={travelled:.3f}m 横向偏差={lateral:.3f}m "
-                f"用时={self.reverse_elapsed:.1f}s")
-            self.reverse_goal = None
-            self._finish_navigation()
-            self.set_status(DEV_STATUS_IDLE, 0)
+                f"闭环直线倒车到位，目标距离={target_dist:.3f}m "
+                f"实际位移={travelled:.3f}m 中轴横偏={lat_total:+.3f}m "
+                f"航向偏差={math.degrees(yaw_err):+.1f}deg 用时={self.reverse_elapsed:.1f}s")
+            self.reverse_phase = 'final_trim'
+            self.reverse_trim_elapsed = 0.0
+            self.reverse_trim_settle_ticks = 0
+            self.reverse_trim_active = False
+            self.reverse_trim_ok_count = 0
             return
-        # v2.8.4: 分段阻尼倒车横向纠偏——前半段(remaining>12cm)以较高增益(2.2)快速拉回中轴，
-        # 末端 12cm 平滑衰减至 0.7 并增强航向阻尼(1.5)确保收尾车头笔直；同时收紧停机阈至 1.0cm（有 6cm 激光防撞兜底）
-        lat_total = self.reverse_lat0 + lateral_signed
-        lat_ctrl = max(-0.12, min(0.12, lat_total))
-        yaw_err = math.atan2(math.sin(self.reverse_odom_yaw_start - odom[2]),
-                             math.cos(self.reverse_odom_yaw_start - odom[2]))
+
         if abs(yaw_err) > 0.35:
             twist.linear.x = 0.0
             twist.angular.z = max(-0.30, min(0.30, 0.9 * yaw_err))
         else:
-            speed = 0.12 if remaining > 0.15 else 0.06
-            k_lat = 2.2 if remaining > 0.12 else 0.7
-            k_yaw = 1.1 if remaining > 0.12 else 1.5
-            twist.linear.x = -speed if abs(yaw_err) < 0.22 else -min(speed, 0.06)
-            steering = k_yaw * yaw_err + k_lat * lat_ctrl
-            twist.angular.z = max(-0.28, min(0.28, steering))
+            speed = 0.11 if remaining > 0.16 else 0.055
+            if remaining > REVERSE_STRAIGHT_DIST:
+                # 前半段：目标蟹行角上限 ±11°(0.19rad) 平稳拉回中轴（3.0 斜率兼顾 3~6cm 中小横偏收敛）
+                lat_ctrl = max(-0.10, min(0.10, lat_total))
+                desired_yaw_offset = max(-0.19, min(0.19, 3.0 * lat_ctrl))
+                head_err = math.atan2(
+                    math.sin(yaw_err + desired_yaw_offset),
+                    math.cos(yaw_err + desired_yaw_offset))
+                wz_cmd = 2.2 * head_err
+            else:
+                # 末端 12cm：横向纠偏归零，专心锁死目标航向把车头提前拉直
+                head_err = yaw_err
+                wz_cmd = 2.4 * yaw_err
+            # 麦轮转向死区补偿：偏差 >2.0° 时保证有效转向力矩，避免低速段拉不回直线
+            if abs(head_err) > 0.035 and abs(wz_cmd) < 0.16:
+                wz_cmd = math.copysign(0.16, head_err)
+            twist.linear.x = -speed if abs(yaw_err) < 0.24 else -0.05
+            twist.angular.z = max(-0.30, min(0.30, wz_cmd))
         self.cmd_vel_pub.publish(twist)
 
     def _finish_navigation(self):
@@ -1601,7 +1747,12 @@ class GmCommNode(Node):
         self.reverse_odom_target_yaw = 0.0
         self.reverse_target_distance = 0.0
         self.reverse_align_elapsed = 0.0
-        self.reverse_align_rechecked = False
+        self.reverse_phase = 'idle'
+        self.reverse_align_recheck_count = 0
+        self.reverse_trim_elapsed = 0.0
+        self.reverse_trim_settle_ticks = 0
+        self.reverse_trim_active = False
+        self.reverse_trim_ok_count = 0
         self.stop_tf_publishing()
         self.navigating = False
 

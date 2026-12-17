@@ -276,6 +276,8 @@ class GmCommNode(Node):
         # home_reverse_pre_offset / home_reverse_pre_y 由下方 declare_float_param() 声明并读取
         self.declare_parameter('enable_reverse_parking', True)
         self.declare_parameter('enable_home_reverse_parking', True)
+        # v2.9.2: 静态地图虚拟后防撞默认关闭（严格按控制台下发坐标倒到位，保留物理硬堵转/打滑即停防硬推兜底）
+        self.declare_parameter('enable_map_rear_bumper', False)
 
         # ---- 参数: 地图与坐标映射 ----
         # 坐标规范: 智能车 HOME 点默认为自身坐标系原点 (0,0), 其在控制台地图
@@ -313,6 +315,8 @@ class GmCommNode(Node):
             self.get_parameter('enable_reverse_parking').value)
         self.enable_home_reverse_parking = bool(
             self.get_parameter('enable_home_reverse_parking').value)
+        self.enable_map_rear_bumper = bool(
+            self.get_parameter('enable_map_rear_bumper').value)
         self.home_reverse_pre_offset = declare_float_param(
             self, 'home_reverse_pre_offset', REVERSE_PRE_OFFSET)
         self.home_reverse_pre_y = declare_float_param(
@@ -363,13 +367,14 @@ class GmCommNode(Node):
         self.scan_sub = self.create_subscription(
             LaserScan, '/scan', self._on_scan, scan_qos)
 
-        # v2.9.1: 静态地图订阅 (TRANSIENT_LOCAL)，用于倒车时虚拟后防撞保护（弥补车尾雷达 60° 硬件盲区）
-        map_qos = QoSProfile(
-            depth=1,
-            reliability=ReliabilityPolicy.RELIABLE,
-            durability=DurabilityPolicy.TRANSIENT_LOCAL)
-        self.map_sub = self.create_subscription(
-            OccupancyGrid, '/map', self._on_map, map_qos)
+        # v2.9.2: 仅当显式开启 enable_map_rear_bumper 时才订阅 /map（默认关，严格按指定坐标到位）
+        if self.enable_map_rear_bumper:
+            map_qos = QoSProfile(
+                depth=1,
+                reliability=ReliabilityPolicy.RELIABLE,
+                durability=DurabilityPolicy.TRANSIENT_LOCAL)
+            self.map_sub = self.create_subscription(
+                OccupancyGrid, '/map', self._on_map, map_qos)
 
         # 定位健康检查 (1Hz): 定位/里程计链路异常时如实上报"故障"状态
         self.health_timer = self.create_timer(HEALTH_CHECK_PERIOD,
@@ -392,12 +397,13 @@ class GmCommNode(Node):
 
         self.send_voice_command(0x00, 0x01)  # 发送语音指令1
         self.get_logger().info(
-            "GM 通信节点已启动 (设备ID=0x%02X, 端口=%d, 地图=%.2fx%.2fm, 偏移=(%.2f,%.2f), 村落倒车=%s, 返航倒车回P=%s@(%.2f,%+.2f))"
+            "GM 通信节点已启动 (设备ID=0x%02X, 端口=%d, 地图=%.2fx%.2fm, 偏移=(%.2f,%.2f), 村落倒车=%s, 返航倒车回P=%s@(%.2f,%+.2f), 地图虚拟后防撞=%s)"
             % (self.device_id, self.gm_port, self.map_width, self.map_height,
                self.map_offset_x, self.map_offset_y,
                "开" if self.enable_reverse_parking else "关",
                "开" if (self.enable_home_reverse_parking or self.enable_reverse_parking) else "关",
-               self.home_reverse_pre_offset, self.home_reverse_pre_y))
+               self.home_reverse_pre_offset, self.home_reverse_pre_y,
+               "开" if self.enable_map_rear_bumper else "关"))
 
     # ------------------------------------------------------------------ #
     #  GM 协议链路
@@ -809,7 +815,9 @@ class GmCommNode(Node):
             self.get_logger().warning(f"解析静态地图 /map 异常: {e}")
 
     def _calc_map_rear_clearance(self, mx, my, yaw):
-        """v2.9.1: 计算车尾(CAR_REAR_X)距静态地图后方成簇障碍的最近净空(m)，无障碍返回 inf"""
+        """v2.9.1/v2.9.2: 计算车尾(CAR_REAR_X)距静态地图后方成簇障碍的最近净空(m)，未启用或无障碍返回 inf"""
+        if not getattr(self, 'enable_map_rear_bumper', False):
+            return float('inf')
         cells = self._map_occ_cells
         if not cells:
             return float('inf')
@@ -2151,7 +2159,7 @@ class GmCommNode(Node):
                     REVERSE_MAX_CREEP_SPEED,
                     REVERSE_BASE_CREEP_SPEED + self.reverse_speed_boost)
                 speed = min(REVERSE_CRUISE_SPEED, max(creep_floor, ramp_v))
-            if remaining > REVERSE_STRAIGHT_DIST:
+            if speed_rem > REVERSE_STRAIGHT_DIST:
                 # 前半段：目标蟹行角上限 ±11°(0.19rad) 平稳拉回中轴（3.0 斜率兼顾 3~6cm 中小横偏收敛）
                 lat_ctrl = max(-0.10, min(0.10, lat_total))
                 desired_yaw_offset = max(-0.19, min(0.19, 3.0 * lat_ctrl))

@@ -117,7 +117,7 @@ controller_server:
     FollowPath: 
       plugin: "nav2_rotation_shim_controller::RotationShimController" #旋转控制器
       primary_controller: "nav2_mppi_controller::MPPIController" #MPPI控制器
-      angular_dist_threshold: 0.50  #开启出发/拐弯原地先转向对准路径，避免歪着扎进桥口栏杆
+      angular_dist_threshold: 0.42  #v2.9.2: 0.50->0.42(~24°)，出村/拐弯先原地对准居中路径再加速，减少斜切过冲贴栏杆
       forward_sampling_distance: 0.35
       rotate_to_heading_angular_vel: 1.3 #v2.9.0: 1.8->1.3 适配装车斗后更大转动惯量，减少原地急甩尾扫障碍
       max_angular_accel: 2.2 #v2.9.0: 3.5->2.2 柔化角加减速，抑制过弯外甩与车头抖动
@@ -134,7 +134,7 @@ controller_server:
       vx_min: -0.10 #允许窄小场地低速倒车，但限制在 0.10m/s     #目标最大反向速度（米/秒）
       vy_max: 0.0       #DiffDrive 差速模式：禁止横移，先转向再直行
       wz_max: 1.40 #v2.9.0: 1.80->1.40 匹配带车斗转动惯量，减少急拐外甩
-      ax_max: 0.55 #v2.9.0: 0.80->0.55 柔化加减速让MPPI提前柔和减速入弯
+      ax_max: 0.50 #v2.9.2: 0.55->0.50 弯中加速更柔和，抑制带车斗过弯外甩
       ax_min: -0.55 #v2.9.0: -0.80->-0.55 避免冲到障碍前急刹过冲
       ay_max: 0.0
       # az_max 在 Humble MPPI 中未声明，使用 max_angular_accel 控制最大角加速度
@@ -191,7 +191,7 @@ controller_server:
       PathAlignCritic:  #PathAlignCritic会激励机器人与全局路径保持一致。它不实现路径跟随行为。
         enabled: true
         cost_power: 1
-        cost_weight: 26.0 #保持直线稳定
+        cost_weight: 18.0 #v2.9.2: 26.0->18.0 降低过弯生硬拉扯，与居中全局路径和ObstaclesCritic(6.0)协同防过冲
         max_path_occupancy_ratio: 0.07 #最大路径占用率
         trajectory_point_step: 4
         threshold_to_consider: 0.25 #v2.5: 0.5->0.25 持续对齐绕障路径至进村口25cm内
@@ -302,8 +302,8 @@ global_costmap:
         map_subscribe_transient_local: True
       inflation_layer: #膨胀层参数
         plugin: "nav2_costmap_2d::InflationLayer"  #膨胀层插件
-        cost_scaling_factor: 15.0  # v2.8.2: 回调至 v2.8 黄金值 15.0，消除窄桥两侧膨胀碰头与起步 S 弯
-        inflation_radius: 0.15  # v2.8.2: 回调至 0.15m（< P点右侧纸箱 17.5cm 净距），恢复 12.7s 笔直过桥
+        cost_scaling_factor: 8.0   # v2.9.2: 15.0->8.0 与local_costmap/MPPI对齐，消除15cm贴栏杆规划线引发的返航10次Optimizer fail
+        inflation_radius: 0.24  # v2.9.2: 0.15->0.24 实测3张真图全部路由沿58cm桥面正中(净空25~32cm)直通，不绕远且保留动态变道
       always_send_full_costmap: True               #是否每次更新时都发送完整的成本图，而不是更新
   global_costmap_client:
     ros__parameters:

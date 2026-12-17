@@ -543,6 +543,26 @@ ssh -t wheeltec@192.168.5.200 "/home/wheeltec/run_gm_logged.sh"
     - **快速回滚至 `v2.9.0`**：
       `cp -a /home/wheeltec/backup_gm_comm_node_20261217_v290.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && /home/wheeltec/build_my_app.sh && sync`
 
+30. **`v2.9.2` 全局路径桥面正中化（消除返航 10 次 `Optimizer fail` 与拐角过冲）+ 倒车按指定坐标精确到位（2026-12-17 22:28，Tag `v2.9.2-bigmap-centered-global-path-and-exact-dock`）**
+    - **2026-12-17 `v2.9.1` 连续 3 轮实测与视频复盘（`gm_20261217_220545.log` + `nav2_20261217_220358.log` + 视频 `media_1797516823855`）**：
+      1. **确认虚拟后防撞偏保守导致石桥村提前停车**：用户已收起机械臂待机爪子，而 `v2.9.1` `8 cm` 静态地图虚拟后防撞将 3 次石桥村目标（`-0.94 / -0.99 / -1.05`）统一截停在 `y = -0.826 ~ -0.842 m`（车尾距臂底座仍留 `8~10 cm`）；按用户选择方案 2 默认关闭 `/map` 提前刹停，严格按指定坐标到位并保留物理硬堵转/打滑即停兜底；
+      2. **抓获行驶过冲与返航 24~31 s “思考停顿”的真正元凶**：视频第 10 秒可见去程过桥时车轮距中段白栏杆仅 `~1 cm`（对侧桥面空余 `25+ cm`），返航 3 趟共触发 **`10 次 Optimizer fail` + `5 次 BackUp Collision Ahead`**；路径仿真定位为 `global_costmap` 旧参数 `inflation_radius = 0.15 / cost_scaling_factor = 15.0` 将全局参考线画在距中段 V 形白栏杆拐角仅 **`15.0 cm`** 处——直接扎入 MPPI 矩形足迹+安全边距的 **`17.6 ~ 24.2 cm`** 临界碰撞区，致使 `PathAlignCritic (26.0)` 强行把小车往栏杆角里拽、过弯外甩即死锁重规划。
+    - **车端前置备份（均已 `sync` 落盘，两份黄金归档原封未动）**：
+      - `/home/wheeltec/backup_gm_comm_node_20261217_v291.py`（MD5 `c622bbc783073e67254f34603aabc0f1`）
+      - `/home/wheeltec/backup_param_mini_mec_20261217_v291.yaml`（MD5 `a00d76247a74227272ffd85e439e66ce`）
+    - **本次代码与参数升级（全部核心安全不变量保留：纯 `DiffDrive`/`vy=0`、安全行为树禁清局部代价地图、`collision_margin_distance=0.06`、分级 `transform_tolerance 1.0/0.6/0.5`、`wheeltec_param.yaml` 车尾连续屏蔽 `aaf854b7`、基站 `P` 双边走廊）**：
+      - **[gm_comm_node.py](file:///home/kekeke/桌面/Git-ROS/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py)**（新 MD5：`b8fcef157529ad168450727cadaa36c4`）：
+        - 新增参数 `enable_map_rear_bumper`（默认 **`False`**），默认不订阅 `/map`、不提前截停，严格按控制台下发坐标精确闭环到位（可选显式传参开启，且已修复开启时的末端 `12 cm` 提前拉直）；
+        - 完整保留 **物理硬堵转（`1.1 s`）+ 轮子打滑堵转（`1.5 s`）即停保护** 与 `v2.8.9` 实时激光 5 束连续簇防撞。
+      - **[param_mini_mec.yaml](file:///home/kekeke/桌面/Git-ROS/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml)**（新 MD5：`fef20bb9b235c78df8c104e9891ae755`，`install/` 软链同步）：
+        - `global_costmap.inflation_layer`：`inflation_radius: 0.15 → 0.24`、`cost_scaling_factor: 15.0 → 8.0`（与 `local_costmap` 及 `ObstaclesCritic` 对齐）；经 3 张真实地图（`9ce8740d`、`fdda4be1`、`v2.8.4` 黄金图）全部 12 条路线验证，过 `58.3 cm` 桥面全部居中直通，最小栏杆净空由 **`15 cm → 25~32 cm`**（彻底离开 MPPI 临界碰撞区），不绕远且保留封桥动态变道绕行；
+        - `FollowPath` 协同防过冲：`angular_dist_threshold: 0.50 → 0.42`（`~24°`，出村与急弯先原地对正再加速）、`PathAlignCritic.cost_weight: 26.0 → 18.0`（降低过弯生硬拉扯）、`ax_max: 0.55 → 0.50`（柔和弯中加速）。
+    - **验证结果**：
+      - 本地 3 张真图 12 条路线 + 封桥动态绕道规划仿真、YAML 安全不变量校验与全套倒车回归全通过（石桥村默认精确到位 `+0.40 cm / +1.33°`，硬堵转 `1.05 s`/打滑堵转 `1.55 s` 即停，基站 `P` `+0.26 cm / +1.88°`）；
+      - 车端 `my_app` 2.52 s 编译并 `sync` 落盘，Docker `ros2` 内静态导入与 `install/` YAML 实载核验通过（全程零动轮，双黄金备份完好）。
+    - **快速回滚至 `v2.9.1`**：
+      `cp -a /home/wheeltec/backup_gm_comm_node_20261217_v291.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && cp -a /home/wheeltec/backup_param_mini_mec_20261217_v291.yaml /home/wheeltec/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml && /home/wheeltec/build_my_app.sh && sync`
+
 ---
 
 ## 六、快速切换 / 回滚指令

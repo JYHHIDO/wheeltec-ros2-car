@@ -131,7 +131,8 @@ CAR_REAR_X = -0.140              # base_footprint 到车尾边缘距离 (m)
 CAR_HALF_WIDTH = 0.130           # 后防撞检测半宽 (车半宽 0.116 + 1.4cm 余量)
 REVERSE_REAR_STOP_DIST = 0.06    # 车尾距后方障碍 < 6cm 时平稳提前刹停
 REVERSE_RIGHT_STOP_DIST = 0.025  # 基站 P 倒车时右侧边缘距传送带/栏杆 < 2.5cm 立即急停
-REVERSE_REAR_MIN_POINTS = 3      # 至少 3 个有效激光点触发，彻底过滤单/双点杂波
+REVERSE_REAR_MIN_POINTS = 3      # 侧/前至少 3 个有效激光点触发，过滤单/双点杂波
+REVERSE_REAR_MIN_CLUSTER_POINTS = 5  # v2.8.9: 车尾后防撞要求连续有效射线簇 >=5 束(>=3.3°)，彻底免疫底盘细缝/细线鬼影，真栏杆(15~50束)不受影响
 
 # v2.8.3 导航失败死锁重试前的实时激光微退脱困参数（平时正常行驶 0 干预）
 ESCAPE_MIN_REAR_START = 0.13     # 允许微退脱困的最小车尾净空 (m)
@@ -626,9 +627,14 @@ class GmCommNode(Node):
         if not (self.reversing or self.escaping):
             return
         tx, ty, tyaw = self._get_laser_to_base_tf(msg.header.frame_id)
+        ranges = msg.ranges
+        n_rays = len(ranges)
+        if n_rays == 0:
+            self.rear_scan_stamp = time.monotonic()
+            return
         angle = msg.angle_min
         inc = msg.angle_increment
-        rear_clearances = []
+        rear_candidates = []
         right_clearances = []
         front_clearances = []
         left_clearances = []
@@ -639,7 +645,35 @@ class GmCommNode(Node):
         r_min = 0.13
         r_max = 0.70 if self.escaping else 0.60
         side_rear_r_min = 0.13 if self.escaping else 0.15
-        for r in msg.ranges:
+
+        # v2.8.9: 统计每束射线所在连续有效段长度（含首尾环绕），自动识别被双侧盲区夹住的 1~4 束内部细缝漏光鬼影
+        valid_mask = [math.isfinite(r) and r >= side_rear_r_min for r in ranges]
+        valid_run_len = [0] * n_rays
+        idx = 0
+        first_run = None
+        last_run = None
+        while idx < n_rays:
+            if not valid_mask[idx]:
+                idx += 1
+                continue
+            start = idx
+            while idx < n_rays and valid_mask[idx]:
+                idx += 1
+            run_len = idx - start
+            for k in range(start, idx):
+                valid_run_len[k] = run_len
+            if start == 0:
+                first_run = (start, idx)
+            if idx == n_rays:
+                last_run = (start, idx)
+        if first_run is not None and last_run is not None and first_run != last_run:
+            merged_len = (first_run[1] - first_run[0]) + (last_run[1] - last_run[0])
+            for k in range(first_run[0], first_run[1]):
+                valid_run_len[k] = merged_len
+            for k in range(last_run[0], last_run[1]):
+                valid_run_len[k] = merged_len
+
+        for i, r in enumerate(ranges):
             if r_min <= r <= r_max and math.isfinite(r):
                 th = angle + tyaw
                 bx = tx + r * math.cos(th)
@@ -647,8 +681,9 @@ class GmCommNode(Node):
                 if bx > CAR_FRONT_X + 0.005 and abs(by) <= CAR_HALF_WIDTH:
                     front_clearances.append(bx - CAR_FRONT_X)
                 if r >= side_rear_r_min:
-                    if bx < CAR_REAR_X - 0.005 and abs(by) <= CAR_HALF_WIDTH:
-                        rear_clearances.append(CAR_REAR_X - bx)
+                    if (bx < CAR_REAR_X - 0.005 and abs(by) <= CAR_HALF_WIDTH and
+                            valid_run_len[i] >= REVERSE_REAR_MIN_CLUSTER_POINTS):
+                        rear_candidates.append((i, CAR_REAR_X - bx))
                     right_lim = -0.35 if self.escaping else -0.22
                     if -0.145 <= bx <= 0.145 and right_lim <= by < -0.116:
                         right_clearances.append(-0.116 - by)
@@ -670,6 +705,23 @@ class GmCommNode(Node):
                         elif bx < -0.02 and by < -0.05:
                             rr_clearances.append(hd)
             angle += inc
+
+        # v2.8.9: 后向障碍进一步按角度连续成簇过滤（允许单点跳空，含首尾环绕），过滤细线/窄缝孤立杂波
+        rear_clearances = []
+        if rear_candidates:
+            clusters = [[rear_candidates[0]]]
+            for item in rear_candidates[1:]:
+                if item[0] - clusters[-1][-1][0] <= 2:
+                    clusters[-1].append(item)
+                else:
+                    clusters.append([item])
+            if (len(clusters) > 1 and
+                    (clusters[0][0][0] + n_rays - clusters[-1][-1][0]) <= 2):
+                clusters[0] = clusters[-1] + clusters[0]
+                clusters.pop()
+            for cl in clusters:
+                if len(cl) >= REVERSE_REAR_MIN_CLUSTER_POINTS:
+                    rear_clearances.extend(c for _, c in cl)
 
         def _robust_min(arr):
             if len(arr) >= REVERSE_REAR_MIN_POINTS:

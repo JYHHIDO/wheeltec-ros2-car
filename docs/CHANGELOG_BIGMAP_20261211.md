@@ -485,6 +485,22 @@ ssh -t wheeltec@192.168.5.200 "/home/wheeltec/run_gm_logged.sh"
     - **快速回滚至 `v2.8.7`**：
       `cp -a /home/wheeltec/backup_gm_comm_node_20261217_v287.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && /home/wheeltec/build_my_app.sh`
 
+27. **`v2.8.9` 车尾雷达死角连续屏蔽 + 后向防撞连续射线簇过滤 + `v2.8.8` 自适应精倒车同步 `sync` 落盘（2026-12-17 20:16，Tag `v2.8.9-bigmap-adaptive-dock-and-rear-slit-immunity`）**
+    - **2026-12-17 晚间实测故障复盘（`gm_20261217_192058.log` + `gm_20261217_192547.log` + 实时 `/scan` 360° 剖面）**：
+      1. **发现掉电丢写**：下午 `15:39` 部署 `v2.8.8` 后小车秒断电，ext4 缓存未刷入 SD 卡，导致晚间 5 轮实跑的仍是 `v2.8.7`（`84e07f21`）；今后全部车端部署统一强制执行 `sync` 刷盘；
+      2. **抓获倒车 0.2~9 cm 误刹停真正元凶**：安装车斗后上层板/黑胶带微压下方模块 1~2 mm，在车尾物理全遮挡区（102/105 束为 `inf`）中刚好透出驱动未屏蔽缝隙 `cw = 145.3°~146.7°`（`base = -170°`）仅 `1.3°`（2~4 束）的光学边缘劈裂鬼影（假距离 `0.172~0.295 m`、`rear_clear = 0.006~0.018 m`，`16~22 / 25` 帧达到 `≥3` 束门槛），致连续 6 次倒车/脱困秒触发后防撞急停；另一道驱动未屏蔽缝隙 `cw = 171°~180°`（`base = +161°`）亦偶发车体内壁杂波。
+    - **车端前置备份（均已 `sync` 落盘，两份黄金归档原封未动）**：
+      - `/home/wheeltec/backup_gm_comm_node_20261217_v287.py`（MD5 `84e07f21c41e90919dea55ca8d6d291b`）
+      - `/home/wheeltec/backup_wheeltec_param_20261217_v287.yaml`（MD5 `ad1964428c0b92599a48ffe9d378b769`）
+    - **本次双层软件+驱动根治（车斗无需拆卸，装货受力形变亦可免疫）**：
+      - **驱动层 [wheeltec_param.yaml](file:///home/kekeke/桌面/Git-ROS/wheeltec_ros2/src/turn_on_wheeltec_robot/config/wheeltec_param.yaml)**（新 MD5：`aaf854b700dd4c7590cd94c6504f6e80`，`install/` 软链直指 `src/`）：将原本分散在车尾物理遮挡区内的 `[129~139, 156~171, 180~188]` 合并为连续屏蔽区 **`angle_disable_min: [12900, 21300]` / `angle_disable_max: [18800, 22200]`**，彻底消除 `139~156°` 与 `171~180°` 两道内部漏光缝隙（保留前/左右与 `188~213°` 左后开阔视野 100% 完整，同时避免污染建图与代价地图）；
+      - **代码层 [gm_comm_node.py](file:///home/kekeke/桌面/Git-ROS/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py)**（新 MD5：`f8845d109c6515adf486a5355d1f24a2`，完整包含 `v2.8.8` 自适应减速预测刹停 + 双向纵向微调闭环）：`_on_scan()` 新增 `REVERSE_REAR_MIN_CLUSTER_POINTS = 5`，统计含首尾环绕的连续有效射线长度并按角度连续成簇（允许单点跳空），要求车尾障碍必须属于 `≥ 5` 束（`≥ 3.3°`）连续有效射线簇——彻底免疫 1~4 束细缝/细线鬼影，同时完整保留真栏杆/墙壁/立柱（11~50 束）后防撞保护。
+    - **验证结果**：
+      - 本地 15 组端到端测试全通过（原 `v2.8.8` 11 组全覆盖 + T10 `-170°` 3 束盲区细缝忽略 + T11 开阔区 3 束细线杂波忽略 + T12 真实 8 束后栏杆 `2.11 cm` 精准触发 + T13 跨 `-180°/+180°` 环绕 7 束障碍精准触发）；
+      - 车端 `my_app` 1.59 s 编译完成并 `sync` 落盘，在未重启旧驱动（仍持续输出 `-170°` 假点）的情况下直接把 25 帧实时 `/scan` 喂入新版 `GmCommNode._on_scan()` 验证：**误刹停由 `16/25` 降为 `0/25`**，右侧真实障碍检测正常（全程零轮动）。
+    - **快速回滚至 `v2.8.7`**：
+      `cp -a /home/wheeltec/backup_gm_comm_node_20261217_v287.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && cp -a /home/wheeltec/backup_wheeltec_param_20261217_v287.yaml /home/wheeltec/wheeltec_ros2/src/turn_on_wheeltec_robot/config/wheeltec_param.yaml && /home/wheeltec/build_my_app.sh && sync`
+
 ---
 
 ## 六、快速切换 / 回滚指令

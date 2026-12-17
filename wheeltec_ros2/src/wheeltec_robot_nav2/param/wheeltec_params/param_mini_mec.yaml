@@ -191,7 +191,7 @@ controller_server:
       PathAlignCritic:  #PathAlignCritic会激励机器人与全局路径保持一致。它不实现路径跟随行为。
         enabled: true
         cost_power: 1
-        cost_weight: 18.0 #v2.9.2: 26.0->18.0 降低过弯生硬拉扯，与居中全局路径和ObstaclesCritic(6.0)协同防过冲
+        cost_weight: 26.0 #v2.9.3: 18.0->26.0 恢复桥面紧贴中线走直能力，杜绝过桥外摆蹭白栏杆
         max_path_occupancy_ratio: 0.07 #最大路径占用率
         trajectory_point_step: 4
         threshold_to_consider: 0.25 #v2.5: 0.5->0.25 持续对齐绕障路径至进村口25cm内
@@ -302,8 +302,8 @@ global_costmap:
         map_subscribe_transient_local: True
       inflation_layer: #膨胀层参数
         plugin: "nav2_costmap_2d::InflationLayer"  #膨胀层插件
-        cost_scaling_factor: 8.0   # v2.9.2: 15.0->8.0 与local_costmap/MPPI对齐，消除15cm贴栏杆规划线引发的返航10次Optimizer fail
-        inflation_radius: 0.24  # v2.9.2: 0.15->0.24 实测3张真图全部路由沿58cm桥面正中(净空25~32cm)直通，不绕远且保留动态变道
+        cost_scaling_factor: 14.0  # v2.9.3: 8.0->14.0 避免叠加实时激光+5cm后放弃近路斜桥绕行窄横桥
+        inflation_radius: 0.18  # v2.9.3: 0.24->0.18 叠加实时激光仍100%稳走2.11m近路斜桥，同时拐角净空18cm>17.6cm临界线
       always_send_full_costmap: True               #是否每次更新时都发送完整的成本图，而不是更新
   global_costmap_client:
     ros__parameters:

@@ -563,6 +563,21 @@ ssh -t wheeltec@192.168.5.200 "/home/wheeltec/run_gm_logged.sh"
     - **快速回滚至 `v2.9.1`**：
       `cp -a /home/wheeltec/backup_gm_comm_node_20261217_v291.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && cp -a /home/wheeltec/backup_param_mini_mec_20261217_v291.yaml /home/wheeltec/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml && /home/wheeltec/build_my_app.sh && sync`
 
+31. **`v2.9.3` 修复 `v2.9.2` 绕行窄横桥碰栏杆（回调 `global_costmap` 膨胀至 `0.18/14.0` + 恢复 `PathAlignCritic=26.0`）（2026-12-17 22:45，Tag `v2.9.3-bigmap-direct-bridge-and-tight-track`）**
+    - **2026-12-17 `v2.9.2` 实测与视频复盘（`gm_20261217_223127.log` + `nav2_20261217_223117.log` + 视频 `media_1797518283244`）**：
+      1. **定位绕远走窄横桥碰栏杆根因**：`v2.9.2` 将 `global_costmap.inflation_radius` 调至 `0.24 / 8.0` 后，实车实时激光 `obstacle_layer` 对栏杆加厚 1 格（`+5 cm`）使斜桥代价略高于绕行横木桥，导致规划器放弃 `2.17 m` 近路斜桥改绕 **`2.83 ~ 2.89 m` 窄横木桥**；且 `PathAlignCritic` 降至 `18.0` 后横桥走线变松，视频 `00:14` 蹭上横桥白栏杆；
+      2. **确认石桥村倒车精准度与堵转兜底有效**：`22:33` 倒向 `(1.64, -0.98)` 时横向误差 **`0.0 cm`**（绝对笔直），在 `y = -0.917` 接触机械臂底座后由 `v2.9.1` 硬堵转即停保护 `1.1 s` 内安全停机（仅位移 `0.1 cm`）；用户确认采用办法 A，控制台石桥村点位前移至 `y ≈ 2.12 ~ 2.14`（车体 `y ≈ -0.87 ~ -0.89`，完全命中 `POINT_RADIUS=0.20 m` 倒车识别圈）。
+    - **车端前置备份（均已 `sync` 落盘，两份黄金归档原封未动）**：
+      - `/home/wheeltec/backup_param_mini_mec_20261217_v292.yaml`（MD5 `fef20bb9b235c78df8c104e9891ae755`）
+    - **本次参数修复（仅改 [param_mini_mec.yaml](file:///home/kekeke/桌面/Git-ROS/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml)，新 MD5：`eb9c85c3e878bb3e219be839b6543f4f`，`install/` 软链同步；`gm_comm_node.py` 保持 `v2.9.2` `b8fcef15` 不变）**：
+      - `global_costmap.inflation_layer`：`inflation_radius: 0.24 → 0.18`、`cost_scaling_factor: 8.0 → 14.0`（叠加实时激光 `+5 cm` 仿真验证去返均 100% 走 `2.11 m / 1.87 m` 近路斜桥、绝不绕行窄横桥，同时拐角净空仍保持 `18 cm > 17.6 cm` 临界线）；
+      - `FollowPath.PathAlignCritic.cost_weight`：`18.0 → 26.0`（恢复桥面紧贴中线走直能力，杜绝外摆蹭栏杆）；
+      - 完整保留 `v2.9.0/v2.9.2` 带车斗柔化动力学（`vx_max=0.17 / ax_max=0.50 / ax_min=-0.55 / wz_max=1.40 / angular_dist_threshold=0.42 / repulsion=6.0`）与全部核心安全不变量。
+    - **验证结果**：
+      - 本地含 `+5 cm` 实时激光加厚路径仿真 + YAML 安全不变量校验通过；车端 `sync` 刷盘 + Docker `install/` YAML 实载核验通过（全程零动轮，双黄金备份完好）。
+    - **快速回滚至 `v2.9.2`**：
+      `cp -a /home/wheeltec/backup_param_mini_mec_20261217_v292.yaml /home/wheeltec/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml && sync`
+
 ---
 
 ## 六、快速切换 / 回滚指令

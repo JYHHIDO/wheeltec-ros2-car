@@ -443,6 +443,30 @@ ssh -t wheeltec@192.168.5.200 "/home/wheeltec/run_gm_logged.sh"
     - **快速回滚至 `v2.8.5`**：
       `cp -a /home/wheeltec/backup_gm_comm_node_20261216_v285.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && /home/wheeltec/build_my_app.sh`
 
+25. **`v2.8.7` 原地摆正起转力矩破死区 + 村落中轴对齐早接管 + 12-17 新扫地图完整度核对与双图归档（2026-12-17 14:46，Tag `v2.8.7-bigmap-align-breakaway-and-centerline`）**
+    - **`v2.8.6` 连续 6 趟实测复盘（`gm_20261216_212704.log` + `nav2_20261216_212651.log`）**：
+      1. **TF 与终态角度达标**：`MF_drops = 0`、`错误码=0x04 = 0`、`ClearLocalCostmap = 0`；全部 6 趟地图坐标系终态航向均压在 `0.9° ~ 2.0°`（基站 P 最好误差 **`0.5 cm`**）；
+      2. **定位 3 个真问题**：
+         - `v2.8.6` 原地旋转最小角速度 `0.16 / 0.17 / 0.18 rad/s` 低于光滑地图上麦轮静摩擦起转门限，致 6 趟阶段 1 掉头拖至 `9.1~12.0 s`（第 2、5 趟触发 12 s 超时，第 3 趟收尾触发 2.5 s 超时）；
+         - 3 趟石桥村均在车刚行至中轴左侧 `8~10 cm`（`x = 1.56~1.59` vs `1.66~1.68`）时命中 `dist <= 0.12 m` 提前取消 Nav2 掉头，初始横偏高达 `+9.8 cm`，倒车段来不及全拉回导致落点偏西 `4.0 cm`；
+         - `12-16 10:28` 地图（`eea6cbb3`）漏扫严重（场内围栏仅 `136` 像素、石桥村 `17` 像素、垂直墙倾角 `-4.2°`），触发 `12` 次 `planner_abort`（恶化 8 倍）并引发 AMCL 静置漂移 `6~12 cm` 及肉眼偏斜。
+    - **`v2.8.6` 车端前置备份与地图归档（两份黄金备份原封未动）**：
+      - `/home/wheeltec/backup_gm_comm_node_20261217_v286.py`（MD5 `465e329905101a03064b04b0799624ea`）
+      - `/home/wheeltec/backup_map_20261217_1444/WHEELTEC.pgm`（MD5 `fdda4be1f69ce9f02ff527cb8f59bfac`，用户 14:44 刚重扫的新地图，**当前小车激活中**）
+      - `/home/wheeltec/backup_map_20261217_v287_optA/WHEELTEC.pgm`（MD5 `03ca0a174ab0c5ffbd23671e2c445f4b`，由黄金图 `bc1d9288` 精确清除 P 右侧 11 像素纸箱后的方案 A 干净图，随时可一键切换对比）
+    - **本次代码精修（仅改 `gm_comm_node.py`，新 MD5：`84e07f21c41e90919dea55ca8d6d291b`，Nav2 参数零改动）**：
+      - **原地起转破麦轮静摩擦死区**：阶段 1（`align`）与阶段 3（`final_trim`）原地最小角速度统一提至 **`0.22 rad/s`**（比例增益提至 `1.4 / 2.0`），阶段 2 行进间死区补偿提至 **`0.18 rad/s`**；阶段 1 容差与 AMCL 复核阈值匹配为 **`0.044 rad`（`2.5°`）**、静置 `5` ticks（`0.25 s`），阶段 3 收尾容差匹配为 **`0.030 rad`（`1.7°`）**，消除 12 s / 2.5 s 死区卡滞且零过冲；
+      - **村落中轴对齐早接管门槛**：`check_nav_status()` 对石桥村/青山村提前接管新增 **`|x - gx| <= 0.05 m`** 条件，让 Nav2 多往前走 4~5 cm 对齐村口中轴再掉头（Nav2 自然完成仍保留 `pre_distance <= 0.15 m` 兜底，无死锁风险）。
+    - **14:44 实扫新图（`fdda4be1`）质量核对（对比昨日 `10:28` 稀疏图 `eea6cbb3` 与黄金图 `bc1d9288`）**：
+      - 场内围栏像素由 `136` 回升至 **`190`（+40%，与黄金图 `198` 持平）**，右桥垂直墙倾角由 `-4.2°` 纠直为 **`-0.9°`**（比黄金图 `-2.1°` 更正），且如实捕捉了 `P` 右侧传送带立柱角（距 `P` 中心 `25 cm`）与 `青山村` 旁新增纸板屋轮廓（距 `青山村` `10.2 cm`，倒车 6 cm 激光防撞将自动护停）；
+      - 已保留 `14:44` 实扫新图在线生效（未误覆盖），并同步入库 Git。
+    - **验证结果**：
+      - 本地调用真实 `GmCommNode` 完成 9 组带 `0.19 rad/s` 静摩擦死区 + `10 Hz` EKF 量化仿真测试（基站 P 摆正 `5.55 s / +0.19°`、AMCL 复核 `4.45 s / +0.44°`、石桥村 `2.95 s / -0.02°`、青山村 `2.85 s / +1.74°`、村口 `-8 cm` 拦截/`-4 cm` 放行、收尾破死区 `-0.96°`、侧向防撞跳过、AMCL 跳变兜底、后/右急停全部 100% 通过）；
+      - 车端 `my_app` 1.39 s 编译通过，Docker `ros2` 静态导入与常量核对（`0.044 / 5 / 0.044 / 0.03`）通过，软链 `install/.../WHEELTEC.pgm -> src/.../WHEELTEC.pgm` 一致，两份黄金备份 MD5 原封未动（全程零轮动）。
+    - **快速回滚 / 切图**：
+      - 回滚代码至 `v2.8.6`：`cp -a /home/wheeltec/backup_gm_comm_node_20261217_v286.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && /home/wheeltec/build_my_app.sh`
+      - 切到方案 A 干净图对比：`cp -a /home/wheeltec/backup_map_20261217_v287_optA/WHEELTEC.pgm /home/wheeltec/wheeltec_ros2/src/wheeltec_robot_nav2/map/WHEELTEC.pgm`（切回 14:44 图则从 `backup_map_20261217_1444/` 拷回，切图后重启 Nav2 生效）
+
 ---
 
 ## 六、快速切换 / 回滚指令

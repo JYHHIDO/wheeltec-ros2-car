@@ -99,14 +99,14 @@ REVERSE_TRIGGER_RADIUS = 0.15
 SHIQIAO_APPROACH_YAW = math.pi / 2.0
 QINGSHAN_APPROACH_YAW = -math.pi / 2.0
 
-# v2.8.6 三段式 AMCL 闭环精倒车参数 (align -> reverse -> final_trim)
-REVERSE_ALIGN_TOL = 0.032            # 阶段1摆正容差 (~1.8°)，由 0.06(3.4°) 收紧近一倍
-REVERSE_ALIGN_SETTLE_TICKS = 6       # 停转后静置 0.30s (6×50ms) 等 AMCL 彻底稳住再复核/取距
-REVERSE_RECHECK_MIN = 0.032          # 阶段1停稳后 AMCL 航向复核阈值 (~1.8°)
+# v2.8.7 三段式 AMCL 闭环精倒车参数 (align -> reverse -> final_trim)
+REVERSE_ALIGN_TOL = 0.044            # 阶段1摆正容差 (~2.5°)，兼顾麦轮 0.22 rad/s 静摩擦起转不震荡，终态由阶段2/3压进 <=1.7°
+REVERSE_ALIGN_SETTLE_TICKS = 5       # 停转后静置 0.25s (5×50ms) 等 AMCL 稳住再复核/取距
+REVERSE_RECHECK_MIN = 0.044          # 阶段1停稳后 AMCL 航向复核阈值 (~2.5°)
 REVERSE_RECHECK_MAX = 0.50           # AMCL 复核上限 (~28.6°)，防止异常跳变乱转
 REVERSE_STRAIGHT_DIST = 0.12         # 阶段2末端 12cm 将横向纠偏置零，专心锁死目标航向
 REVERSE_FINAL_TRIM_START = 0.035     # 阶段3收尾精摆直触发阈值 (~2.0°)，<=2° 零耗时直接结束
-REVERSE_FINAL_TRIM_TOL = 0.026       # 阶段3收尾精摆直目标容差 (~1.5°)
+REVERSE_FINAL_TRIM_TOL = 0.030       # 阶段3收尾精摆直目标容差 (~1.7°)，匹配 0.22 rad/s 步进无过冲
 REVERSE_FINAL_TRIM_MAX_ERR = 0.35    # 阶段3最大允许原地修角 (~20°)
 REVERSE_FINAL_TRIM_TIMEOUT = 2.5     # 阶段3硬超时 (s)
 REVERSE_FINAL_TRIM_MIN_CLEAR = 0.04  # 阶段3雷达侧/后最低安全净空 (4cm)
@@ -1269,10 +1269,12 @@ class GmCommNode(Node):
                 gx, gy = self.reverse_pre_goal
                 pre_distance = math.hypot(pose_now[0] - gx, pose_now[1] - gy)
                 # v2.8.4: 返回基站 P 必须先进入偏左安全开阔区 (y >= +0.04 且 x >= 0.32) 才接管掉头，杜绝桥侧切回偏右蹭传送带
-                home_safe_y = (
-                    self.reverse_goal != POINT_HOME or
-                    (pose_now[1] >= 0.04 and pose_now[0] >= 0.32))
-                if pre_distance <= 0.12 and home_safe_y:
+                # v2.8.7: 村落(石桥村/青山村)早接管增加中轴对正条件 (|x - gx| <= 0.05m)，避免仍在村口左侧 8~10cm 就提前掉头
+                if self.reverse_goal == POINT_HOME:
+                    pre_pose_ready = (pose_now[1] >= 0.04 and pose_now[0] >= 0.32)
+                else:
+                    pre_pose_ready = (abs(pose_now[0] - gx) <= 0.05)
+                if pre_distance <= 0.12 and pre_pose_ready:
                     self.get_logger().info(
                         f"已达开阔预瞄点附近 ({pose_now[0]:.2f},{pose_now[1]:+.2f}, 距预瞄 {pre_distance:.3f}m)，"
                         f"立即接管精摆正并直线倒车入库")
@@ -1455,7 +1457,7 @@ class GmCommNode(Node):
         self.set_status(DEV_STATUS_IDLE, 0)
 
     def reverse_control(self):
-        """v2.8.6 三段式 AMCL 闭环精倒车：align(停稳+1.8°精摆正) -> reverse(AMCL+odom融合闭环,末端12cm纯拉直) -> final_trim(到点<=1.5°收尾精摆直)。"""
+        """v2.8.7 三段式 AMCL 闭环精倒车：align(0.22起转+2.5°精摆正) -> reverse(AMCL+odom融合闭环,末端12cm纯拉直) -> final_trim(到点<=1.7°收尾精摆直)。"""
         if not self.reversing or self.reverse_goal is None:
             return
         twist = Twist()
@@ -1527,8 +1529,8 @@ class GmCommNode(Node):
                         f"初始中轴横向偏移={self.reverse_lat0:+.3f}m，开始闭环倒车")
             else:
                 self.reverse_align_ok_count = 0
-                raw_w = max(-0.65, min(0.65, 1.3 * err))
-                min_w = 0.16 if abs(err) < 0.09 else 0.18
+                raw_w = max(-0.65, min(0.65, 1.4 * err))
+                min_w = 0.22
                 if abs(raw_w) < min_w:
                     raw_w = math.copysign(min_w, err)
                 twist.angular.z = raw_w
@@ -1597,9 +1599,9 @@ class GmCommNode(Node):
                     self._complete_reverse_arrival()
                 return
             self.reverse_trim_ok_count = 0
-            raw_w = max(-0.35, min(0.35, 1.8 * map_yaw_err))
-            if abs(raw_w) < 0.17:
-                raw_w = math.copysign(0.17, map_yaw_err)
+            raw_w = max(-0.35, min(0.35, 2.0 * map_yaw_err))
+            if abs(raw_w) < 0.22:
+                raw_w = math.copysign(0.22, map_yaw_err)
             twist.angular.z = raw_w
             self.cmd_vel_pub.publish(twist)
             return
@@ -1711,8 +1713,8 @@ class GmCommNode(Node):
                 head_err = yaw_err
                 wz_cmd = 2.4 * yaw_err
             # 麦轮转向死区补偿：偏差 >2.0° 时保证有效转向力矩，避免低速段拉不回直线
-            if abs(head_err) > 0.035 and abs(wz_cmd) < 0.16:
-                wz_cmd = math.copysign(0.16, head_err)
+            if abs(head_err) > 0.035 and abs(wz_cmd) < 0.18:
+                wz_cmd = math.copysign(0.18, head_err)
             twist.linear.x = -speed if abs(yaw_err) < 0.24 else -0.05
             twist.angular.z = max(-0.30, min(0.30, wz_cmd))
         self.cmd_vel_pub.publish(twist)

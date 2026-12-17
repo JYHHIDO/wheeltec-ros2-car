@@ -467,6 +467,24 @@ ssh -t wheeltec@192.168.5.200 "/home/wheeltec/run_gm_logged.sh"
       - 回滚代码至 `v2.8.6`：`cp -a /home/wheeltec/backup_gm_comm_node_20261217_v286.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && /home/wheeltec/build_my_app.sh`
       - 切到方案 A 干净图对比：`cp -a /home/wheeltec/backup_map_20261217_v287_optA/WHEELTEC.pgm /home/wheeltec/wheeltec_ros2/src/wheeltec_robot_nav2/map/WHEELTEC.pgm`（切回 14:44 图则从 `backup_map_20261217_1444/` 拷回，切图后重启 Nav2 生效）
 
+26. **`v2.8.8` 无补丁速度自适应预测刹停 + 停稳双向纵向闭环微调 + 本机防呆启动自动同步日志（2026-12-17 15:35，Tag `v2.8.8-bigmap-adaptive-dock-precision`）**
+    - **`v2.8.7` 干净实测复盘（`gm_20261217_151513.log` + `nav2_20261217_151443.log`）**：
+      1. 改回 `run_nav2_logged.sh` / `run_gm_logged.sh` 消除建图残留 `wheeltec_keyboard`（`10 Hz` 零速抢 `/cmd_vel`）后，全程 0 丢帧、0 `0x04`、0 摆正超时、0 重试；两趟横向误差均仅 **`-0.4 cm`（4 毫米）**、终态航向 **`88.4° / +1.2°`**；
+      2. **定位系统性偏深 `1~3.9 cm` 根因**：倒车末端采用恒速 `0.055 m/s` 冲至 `remaining <= 1.0 cm` 硬刹（惯性滑行 + TF/EKF 管线延迟稳定多滑 `1.2~1.8 cm`），且 `final_trim` 仅闭环角度不闭环停稳收敛后的 `AMCL` 纵向误差，单向倒车无法拉回。
+    - **`v2.8.7` 车端前置备份（两份黄金备份原封未动）**：
+      - `/home/wheeltec/backup_gm_comm_node_20261217_v287.py`（MD5 `84e07f21c41e90919dea55ca8d6d291b`）
+    - **本次代码升级（仅改 `gm_comm_node.py`，新 MD5：`28ef015c681a1077309473b2bb61e3e6`，零固定站点偏移补丁、Nav2 参数零改动）**：
+      - **末端连续比例减速 + 实时防卡死自适应油门**：末端 `18 cm` 连续比例减速至基础爬行 `0.036 m/s`；通过 `0.20 s` 滑动窗（精准覆盖 2 个 `10 Hz` EKF 周期、无混叠）实时测量实车倒车速度 $v_{\text{meas}}$，若低电/高摩擦导致 $v_{\text{meas}} < 1.2\text{ cm/s}$ 自动阶梯抬升油门至多 `0.072 m/s`；
+      - **基于实测车速的动态预测刹停（Kinematic Braking）**：以 $s_{\text{stop}} = s_{\text{rem}} - v_{\text{meas}} \cdot 0.22 \le 0.4\text{ cm}$ 触发柔和刹停——车快/地滑自动更早刹车，车慢/阻力大自动贴线停稳；
+      - **阶段 3b（`long_trim` 停稳后双向纵向闭环微调）**：完成阶段 3a 航向精摆直并静置 `0.25 s` 后，读取彻底收敛的 `AMCL` 有符号纵向误差：在 `±1.2 cm` 内 **0 耗时直接结束**；偏深 `> 1.2 cm` 自动**微进拉回**、偏浅 `> 1.2 cm` 自动**微退补齐**（同样带实测车速预测刹停、防卡死油门与 `AMCL` 航向锁定，单向无震荡、`1.8 s` 硬超时、`> 8 cm` 异常跳变拒绝）；同步在 `_on_scan()` 倒车期间开启实时车头激光净空 `front_min_clearance`（偏深微进 `< 8 cm` 自动护停，偏浅微退 `< 6 cm`、基站右侧 `< 2.5 cm` 保护全保留）。
+    - **本机一键启动 + 退出自动拉日志脚本（小车端零性能开销）**：
+      - `/home/kekeke/桌面/大图小车/启动导航并同步日志.sh`、`/home/kekeke/桌面/大图小车/启动GM并同步日志.sh`、`/home/kekeke/桌面/大图小车/拉取最新日志.sh`（自动同步到 `/home/kekeke/桌面/大图小车/车端日志同步/recommended/`）。
+    - **验证结果**：
+      - 本地调用真实 `GmCommNode` 完成 11 组含 1 阶电机惯性滑行 + `0.10 s` 管线延迟 + `10 Hz` EKF 量化仿真（常速 P `+0.26 cm`、快车/滑地 `1.35×` 石桥村 `-0.08 cm`、高摩擦 `4.8 cm/s` 死区青山村 `+0.38 cm`、停后 AMCL `-3.5 cm` 偏深跳变微进拉回 `-0.25 cm`、`+3.0 cm` 偏浅微退补齐 `+0.43 cm`、高摩擦微调 `-0.64 cm`，前/后/异常跳变防撞与 `_on_scan` 车头净空解析全部 100% 通过）；
+      - 车端 `my_app` 2.46 s 编译通过，Docker `ros2` 静态导入与常量核对（`0.18 / 0.036 / 0.22 / 0.012 / 0.004`）通过，两份黄金备份原封未动（全程零轮动）。
+    - **快速回滚至 `v2.8.7`**：
+      `cp -a /home/wheeltec/backup_gm_comm_node_20261217_v287.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && /home/wheeltec/build_my_app.sh`
+
 ---
 
 ## 六、快速切换 / 回滚指令

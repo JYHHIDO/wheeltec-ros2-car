@@ -38,8 +38,9 @@ import time
 
 import rclpy
 from rclpy.node import Node
-from rclpy.qos import QoSProfile, ReliabilityPolicy
+from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy
 from geometry_msgs.msg import PoseStamped, Twist
+from nav_msgs.msg import OccupancyGrid
 from sensor_msgs.msg import LaserScan
 try:
     from nav2_simple_commander.robot_navigator import BasicNavigator, TaskResult
@@ -133,6 +134,14 @@ REVERSE_REAR_STOP_DIST = 0.06    # 车尾距后方障碍 < 6cm 时平稳提前�
 REVERSE_RIGHT_STOP_DIST = 0.025  # 基站 P 倒车时右侧边缘距传送带/栏杆 < 2.5cm 立即急停
 REVERSE_REAR_MIN_POINTS = 3      # 侧/前至少 3 个有效激光点触发，过滤单/双点杂波
 REVERSE_REAR_MIN_CLUSTER_POINTS = 5  # v2.8.9: 车尾后防撞要求连续有效射线簇 >=5 束(>=3.3°)，彻底免疫底盘细缝/细线鬼影，真栏杆(15~50束)不受影响
+# v2.9.1: 静态地图(/map)虚拟后防撞墙 + 物理堵转防硬推双保险（弥补车尾电池仓 60° 水平盲区与车斗/机械爪高度盲区）
+REVERSE_MAP_REAR_HALF_WIDTH = 0.140  # 地图后防撞检查半宽(m): 覆盖车宽0.116+车斗余量，同时严格避开基站P右侧传送带像素
+REVERSE_MAP_REAR_STOP_DIST = 0.08    # 车尾距地图静态障碍(如机械臂底座/墙体) <8cm 平稳刹停（给车斗后沿留 ~4~5cm 净空，不干扰P点11cm后墙）
+REVERSE_MAP_REAR_MAX_CHECK = 0.60    # 地图后防撞最大前瞻距离 (m)
+REVERSE_STALL_MIN_SPEED = 0.065      # 触发物理堵转检测的最小倒车指令速度 (m/s)，避开正常低速起步与防卡死初段
+REVERSE_STALL_HARD_WINDOW = 1.1      # 强指令下里程计硬堵转(<1.2cm)即停窗口 (s)
+REVERSE_STALL_SLIP_WINDOW = 1.5      # 强指令下轮子打滑但AMCL零进展(<1.2cm)即停窗口 (s)
+REVERSE_STALL_MIN_PROGRESS = 0.012   # 堵转判定最小有效位移阈值 (1.2cm)
 
 # v2.8.3 导航失败死锁重试前的实时激光微退脱困参数（平时正常行驶 0 干预）
 ESCAPE_MIN_REAR_START = 0.13     # 允许微退脱困的最小车尾净空 (m)
@@ -194,6 +203,7 @@ class GmCommNode(Node):
         self.reverse_travel_hist = []
         self.reverse_stall_ticks = 0
         self.reverse_speed_boost = 0.0
+        self.reverse_stall_hist = []
         self.reverse_long_settle_ticks = 0
         self.reverse_long_active = False
         self.reverse_long_elapsed = 0.0
@@ -209,8 +219,11 @@ class GmCommNode(Node):
         self.reverse_pre_goal = None
         self.reverse_align_elapsed = 0.0
         self.reverse_lat0 = 0.0
-        # 倒车后防撞与基站右侧防撞雷达状态 (v2.8) + 重试前微退脱困状态 (v2.8.3)
+        # 倒车后防撞与基站右侧防撞雷达状态 (v2.8) + 重试前微退脱困状态 (v2.8.3) + 静态地图虚拟后防撞 (v2.9.1)
         self.scan_sub = None
+        self.map_sub = None
+        self._map_occ_cells = []
+        self._map_half_res = 0.025
         self._laser_tf_cached = None
         self.front_min_clearance = float('inf')
         self.rear_min_clearance = float('inf')
@@ -349,6 +362,14 @@ class GmCommNode(Node):
         scan_qos = QoSProfile(depth=5, reliability=ReliabilityPolicy.BEST_EFFORT)
         self.scan_sub = self.create_subscription(
             LaserScan, '/scan', self._on_scan, scan_qos)
+
+        # v2.9.1: 静态地图订阅 (TRANSIENT_LOCAL)，用于倒车时虚拟后防撞保护（弥补车尾雷达 60° 硬件盲区）
+        map_qos = QoSProfile(
+            depth=1,
+            reliability=ReliabilityPolicy.RELIABLE,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self.map_sub = self.create_subscription(
+            OccupancyGrid, '/map', self._on_map, map_qos)
 
         # 定位健康检查 (1Hz): 定位/里程计链路异常时如实上报"故障"状态
         self.health_timer = self.create_timer(HEALTH_CHECK_PERIOD,
@@ -740,6 +761,76 @@ class GmCommNode(Node):
             self.rr_min_clearance = _robust_min(rr_clearances)
             self.escape_scan_count += 1
         self.rear_scan_stamp = time.monotonic()
+
+    def _on_map(self, msg):
+        """v2.9.1: 缓存静态地图场地内成簇占用格，用于倒车时弥补车尾雷达 60° 硬件盲区"""
+        try:
+            res = float(msg.info.resolution)
+            w = int(msg.info.width)
+            h = int(msg.info.height)
+            data = msg.data
+            if res <= 0.0 or w <= 0 or h <= 0 or len(data) < w * h:
+                return
+            ox = float(msg.info.origin.position.x)
+            oy = float(msg.info.origin.position.y)
+            # 仅索引场地及周边 1m 范围，单次建表 <5ms，倒车查询仅 ~200 个点 (<0.05ms)
+            x_lo = -1.0
+            x_hi = max(3.5, float(getattr(self, 'map_width', 2.5)) + 1.0)
+            y_lo = -max(2.5, float(getattr(self, 'map_height', 2.5)))
+            y_hi = max(2.5, float(getattr(self, 'map_height', 2.5)))
+            gx_min = max(0, int(math.floor((x_lo - ox) / res)))
+            gx_max = min(w - 1, int(math.ceil((x_hi - ox) / res)))
+            gy_min = max(0, int(math.floor((y_lo - oy) / res)))
+            gy_max = min(h - 1, int(math.ceil((y_hi - oy) / res)))
+            occ_set = set()
+            for gy in range(gy_min, gy_max + 1):
+                row_off = gy * w
+                for gx in range(gx_min, gx_max + 1):
+                    if data[row_off + gx] >= 65:
+                        occ_set.add((gx, gy))
+            # 过滤孤立 1 像素建图杂点，要求至少有 1 个 8 邻域占用格（真实墙体/机械臂底座均为成块像素）
+            cells = []
+            for gx, gy in occ_set:
+                has_nb = False
+                for dx in (-1, 0, 1):
+                    for dy in (-1, 0, 1):
+                        if (dx != 0 or dy != 0) and (gx + dx, gy + dy) in occ_set:
+                            has_nb = True
+                            break
+                    if has_nb:
+                        break
+                if has_nb:
+                    cells.append((ox + (gx + 0.5) * res, oy + (gy + 0.5) * res))
+            self._map_occ_cells = cells
+            self._map_half_res = 0.5 * res
+            self.get_logger().info(
+                f"静态地图后防撞缓存已更新: 场地成簇障碍格={len(cells)} (res={res:.3f}m)")
+        except Exception as e:
+            self.get_logger().warning(f"解析静态地图 /map 异常: {e}")
+
+    def _calc_map_rear_clearance(self, mx, my, yaw):
+        """v2.9.1: 计算车尾(CAR_REAR_X)距静态地图后方成簇障碍的最近净空(m)，无障碍返回 inf"""
+        cells = self._map_occ_cells
+        if not cells:
+            return float('inf')
+        c = math.cos(yaw)
+        s = math.sin(yaw)
+        half_res = self._map_half_res
+        best = float('inf')
+        lo_bx = CAR_REAR_X - REVERSE_MAP_REAR_MAX_CHECK
+        hi_bx = CAR_REAR_X + 0.04
+        for cx, cy in cells:
+            dx = cx - mx
+            dy = cy - my
+            bx = dx * c + dy * s
+            by = -dx * s + dy * c
+            if abs(by) <= REVERSE_MAP_REAR_HALF_WIDTH:
+                front_edge_bx = bx + half_res
+                if lo_bx <= front_edge_bx <= hi_bx:
+                    clr = max(0.0, CAR_REAR_X - front_edge_bx)
+                    if clr < best:
+                        best = clr
+        return best
 
     # ------------------------------------------------------------------ #
     #  GM 协议应答辅助
@@ -1459,6 +1550,7 @@ class GmCommNode(Node):
         self.reverse_travel_hist = []
         self.reverse_stall_ticks = 0
         self.reverse_speed_boost = 0.0
+        self.reverse_stall_hist = []
         self.reverse_long_settle_ticks = 0
         self.reverse_long_active = False
         self.reverse_long_elapsed = 0.0
@@ -1541,6 +1633,7 @@ class GmCommNode(Node):
         self.reverse_travel_hist = []
         self.reverse_stall_ticks = 0
         self.reverse_speed_boost = 0.0
+        self.reverse_stall_hist = []
         self.reverse_long_settle_ticks = 0
         self.reverse_long_active = False
         self.reverse_long_elapsed = 0.0
@@ -1779,6 +1872,15 @@ class GmCommNode(Node):
                             f"纵向微调跳过：基站右侧净空 {self.right_min_clearance:.3f}m 偏紧")
                         self._complete_reverse_arrival()
                         return
+                if trim_dir < 0:
+                    map_rear_clr = self._calc_map_rear_clearance(
+                        map_now[0], map_now[1], map_now[2])
+                    if map_rear_clr < REVERSE_MAP_REAR_STOP_DIST:
+                        self.get_logger().info(
+                            f"纵向微退跳过：车尾距地图静态障碍仅 {map_rear_clr:.3f}m "
+                            f"(<{REVERSE_MAP_REAR_STOP_DIST:.2f}m)，保持安全停位")
+                        self._complete_reverse_arrival()
+                        return
                 self.reverse_long_active = True
                 self.reverse_long_elapsed = 0.0
                 self.reverse_long_dir = trim_dir
@@ -1842,6 +1944,16 @@ class GmCommNode(Node):
             dist_to_go_odom = abs(self.reverse_long_init_err) - along_moved
             dist_to_go = dist_to_go_odom
             map_now = self.get_current_pose()
+            if map_now is not None and self.reverse_long_dir < 0:
+                map_rear_clr = self._calc_map_rear_clearance(
+                    map_now[0], map_now[1], map_now[2])
+                pred_map_clr = map_rear_clr - self.reverse_long_vel_est * REVERSE_BRAKE_LEAD_SEC
+                if (map_rear_clr < REVERSE_MAP_REAR_STOP_DIST or
+                        pred_map_clr < REVERSE_MAP_REAR_STOP_DIST):
+                    self.get_logger().warning(
+                        f"纵向微退触发地图虚拟后防撞 ({map_rear_clr:.3f}m)，立即平稳停车")
+                    self._complete_reverse_arrival()
+                    return
             if map_now is not None and self.reverse_goal is not None:
                 map_err = ((map_now[0] - self.reverse_goal[0]) * math.cos(ay) +
                            (map_now[1] - self.reverse_goal[1]) * math.sin(ay))
@@ -1980,6 +2092,19 @@ class GmCommNode(Node):
                 f"(已倒车 {travelled:.3f}m / 目标 {target_dist:.3f}m)")
             self._complete_reverse_arrival()
             return
+        # v2.9.1: 静态地图(/map)虚拟后防撞墙（弥补车尾雷达 60° 硬件盲区，带实测车速预测刹停）
+        map_rear_clear = (
+            self._calc_map_rear_clearance(map_now[0], map_now[1], map_now[2])
+            if map_now is not None else float('inf'))
+        pred_map_rear = map_rear_clear - self.reverse_vel_est * REVERSE_BRAKE_LEAD_SEC
+        if (map_rear_clear < REVERSE_MAP_REAR_STOP_DIST or
+                pred_map_rear < REVERSE_MAP_REAR_STOP_DIST):
+            self.get_logger().warning(
+                f"地图虚拟后防撞触发：车尾距地图静态障碍仅 {map_rear_clear:.3f}m "
+                f"(预测 {pred_map_rear:.3f}m < {REVERSE_MAP_REAR_STOP_DIST:.2f}m)，"
+                f"平稳提前停车防撞盲区障碍 (已倒车 {travelled:.3f}m / 目标 {target_dist:.3f}m)")
+            self._complete_reverse_arrival()
+            return
         # v2.8.8: 基于实测车速的动态预测刹停 s_stop = remaining - v_meas * T_lag
         pred_remaining = remaining - self.reverse_vel_est * REVERSE_BRAKE_LEAD_SEC
         if (pred_remaining <= REVERSE_STOP_MARGIN or
@@ -2002,13 +2127,18 @@ class GmCommNode(Node):
         if abs(yaw_err) > 0.35:
             twist.linear.x = 0.0
             twist.angular.z = max(-0.30, min(0.30, 0.9 * yaw_err))
+            self.reverse_stall_hist.clear()
         else:
-            # v2.8.8: 末端 18cm 连续比例减速 + 实时防卡死自适应爬行油门
-            if remaining > REVERSE_DECEL_DIST:
+            # v2.8.8 + v2.9.1: 末端 18cm（含逼近地图虚拟后防撞墙前 18cm）连续比例减速 + 防卡死自适应油门
+            speed_rem = remaining
+            if math.isfinite(map_rear_clear):
+                speed_rem = min(
+                    remaining, max(0.0, map_rear_clear - REVERSE_MAP_REAR_STOP_DIST))
+            if speed_rem > REVERSE_DECEL_DIST:
                 speed = REVERSE_CRUISE_SPEED
                 self.reverse_stall_ticks = 0
             else:
-                if (self.reverse_elapsed >= 0.30 and remaining > 0.015 and
+                if (self.reverse_elapsed >= 0.30 and speed_rem > 0.015 and
                         self.reverse_vel_est < 0.012):
                     self.reverse_stall_ticks += 1
                     if self.reverse_stall_ticks >= 3:
@@ -2016,7 +2146,7 @@ class GmCommNode(Node):
                         self.reverse_stall_ticks = 0
                 else:
                     self.reverse_stall_ticks = 0
-                ramp_v = 0.55 * remaining
+                ramp_v = 0.55 * speed_rem
                 creep_floor = min(
                     REVERSE_MAX_CREEP_SPEED,
                     REVERSE_BASE_CREEP_SPEED + self.reverse_speed_boost)
@@ -2038,6 +2168,47 @@ class GmCommNode(Node):
                 wz_cmd = math.copysign(0.18, head_err)
             twist.linear.x = -speed if abs(yaw_err) < 0.24 else -0.05
             twist.angular.z = max(-0.30, min(0.30, wz_cmd))
+
+            # v2.9.1: 物理堵转/打滑即停保护（防范悬空机械爪或未建图盲区障碍被硬推）
+            if abs(twist.linear.x) >= REVERSE_STALL_MIN_SPEED:
+                map_along_now = None
+                if map_now is not None and self.reverse_start_pose is not None:
+                    map_along_now = -(
+                        (map_now[0] - self.reverse_start_pose[0]) * math.cos(ay) +
+                        (map_now[1] - self.reverse_start_pose[1]) * math.sin(ay))
+                self.reverse_stall_hist.append(
+                    (self.reverse_elapsed, travelled, map_along_now))
+                while (len(self.reverse_stall_hist) > 2 and
+                       self.reverse_elapsed - self.reverse_stall_hist[0][0] >
+                       REVERSE_STALL_SLIP_WINDOW + 0.15):
+                    self.reverse_stall_hist.pop(0)
+                hard_ref = None
+                slip_ref = None
+                for entry in self.reverse_stall_hist:
+                    dt_e = self.reverse_elapsed - entry[0]
+                    if dt_e >= REVERSE_STALL_HARD_WINDOW:
+                        hard_ref = entry
+                    if dt_e >= REVERSE_STALL_SLIP_WINDOW:
+                        slip_ref = entry
+                if (hard_ref is not None and
+                        (travelled - hard_ref[1]) < REVERSE_STALL_MIN_PROGRESS):
+                    self.get_logger().warning(
+                        f"倒车物理硬堵转保护触发：{self.reverse_elapsed - hard_ref[0]:.1f}s "
+                        f"强倒车指令({abs(twist.linear.x):.3f}m/s)下里程计位移仅 "
+                        f"{(travelled - hard_ref[1])*100:.1f}cm，判定车尾/车斗顶到盲区障碍，立即安全停机")
+                    self._complete_reverse_arrival()
+                    return
+                if (slip_ref is not None and map_along_now is not None and
+                        slip_ref[2] is not None and
+                        (map_along_now - slip_ref[2]) < REVERSE_STALL_MIN_PROGRESS):
+                    self.get_logger().warning(
+                        f"倒车打滑堵转保护触发：{self.reverse_elapsed - slip_ref[0]:.1f}s "
+                        f"强倒车指令下AMCL位移仅 {(map_along_now - slip_ref[2])*100:.1f}cm "
+                        f"(里程计{(travelled - slip_ref[1])*100:.1f}cm)，判定顶到盲区障碍打滑，立即安全停机")
+                    self._complete_reverse_arrival()
+                    return
+            else:
+                self.reverse_stall_hist.clear()
         self.cmd_vel_pub.publish(twist)
 
     def _finish_navigation(self):

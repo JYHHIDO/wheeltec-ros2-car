@@ -525,6 +525,24 @@ ssh -t wheeltec@192.168.5.200 "/home/wheeltec/run_gm_logged.sh"
     - **快速回滚至 `v2.8.9`**：
       `cp -a /home/wheeltec/backup_gm_comm_node_20261217_v289.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && cp -a /home/wheeltec/backup_param_mini_mec_20261217_v289.yaml /home/wheeltec/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml && /home/wheeltec/build_my_app.sh && sync`
 
+29. **`v2.9.1` 倒车静态地图 `/map` 虚拟后防撞墙 + 物理硬堵转/打滑堵转双保护（2026-12-17 21:55，Tag `v2.9.1-bigmap-map-rear-bumper-and-stall-cutoff`）**
+    - **2026-12-17 晚间实测与视频复盘（`gm_20261217_212551.log` + 40s 撞机械臂现场视频 + `21:25` 带机械臂新图 `9ce8740d`）**：
+      - **验证 `v2.9.0` 成效**：去程过桥 15 秒一气呵成、0 次 `Optimizer fail`；基站 `P` 连续 3 次返航横向全压进 **`2.1~3.0 cm`**；
+      - **锁定 2 次石桥村倒车撞上黑色交接机械臂的 3 大根因**：
+        1. **目标深度几何越界**：新图 `9ce8740d` 中机械臂底座就在 `y = -1.10 m`（前沿 `-1.05 m`），前探机械爪伸至 `y ≈ -0.96 m`；控制台下发中心坐标 `(1.67, -0.95)` / `(1.66, -0.93)` 时，车尾底盘（`-14 cm`）达 `-1.09 m`、上方黑色车斗后沿（`-17~18 cm`）达 `-1.13 m`，几何上必撞机械臂；
+        2. **激光雷达水平 + 垂直双重物理盲区**：车尾电池仓/树莓派/主控板物理遮挡雷达正后方 `~60°` 锥角（`-153°~±180°~+148°`），且雷达扫描高度 `9.5 cm` 远低于机械爪与车斗上沿（`16~22 cm`），致实时激光后防撞无法触发；
+        3. **撞臂后防卡死增力误硬推 7 秒**：顶死机械臂后车速降至 `< 1.2 cm/s`，自适应油门误判静摩擦将速度抬至 `0.072 m/s` 硬推 7 秒并致 AMCL 跳进障碍格（`-1.076`）。
+    - **车端前置备份（均已 `sync` 落盘，两份黄金归档原封未动）**：
+      - `/home/wheeltec/backup_gm_comm_node_20261217_v290.py`（MD5 `3a04680e1e2abbe1cb78281026611196`）
+    - **本次代码升级（仅改 [gm_comm_node.py](file:///home/kekeke/桌面/Git-ROS/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py)，新 MD5：`c622bbc783073e67254f34603aabc0f1`，Nav2 参数与雷达屏蔽零改动，全程自适应任意新图无写死坐标）**：
+      - **静态地图 `/map` 虚拟后防撞墙**：以 `TRANSIENT_LOCAL` QoS 订阅 `/map`（`OccupancyGrid`），自动提取场地内成簇占用格（过滤孤立 1 像素建图杂点）；倒车阶段 2 与阶段 3b 向后微退时实时计算车尾矩形（`REVERSE_MAP_REAR_HALF_WIDTH = 0.140 m`）距静态地图障碍前沿的净空，逼近 **`REVERSE_MAP_REAR_STOP_DIST = 0.08 m`** 前 18 cm 即自动连续比例减速并按 `v_meas * 0.22` 预测刹停（给车斗后沿留出 `~4~5 cm` 净空，同时完全不干扰基站 `P` 后墙 `11 cm` 正常回库）；
+      - **物理硬堵转 + 轮子打滑堵转双即停保护**：强倒车指令（`≥ 0.065 m/s`）下，若连续 `1.1 s` 里程计位移 `< 1.2 cm`（硬堵转）或连续 `1.5 s` AMCL 实位移 `< 1.2 cm`（光滑地垫打滑堵转），立即判定顶到悬空机械爪等盲区实物并平稳停机，杜绝硬推。
+    - **验证结果**：
+      - 本地基于 `21:25` 真实带机械臂地图 `9ce8740d` 与全套仿真用例全部通过（复现 `21:33` 撞臂场景在 `(1.644, -0.836)` 提前平稳刹停、距机械臂底座留出 `7.4 cm` 底盘净空；基站 `P`/青山村零误触发；硬堵转 `1.05 s` / 打滑堵转 `1.55 s` 即停；`6.0 cm/s` 高摩擦死区正常破静摩擦零误报；`v2.9.0` 全部测试同步全过）；
+      - 车端 `my_app` 2.04 s 编译并 `sync` 落盘，Docker `ros2` 内加载真实 ROS 2 `OccupancyGrid` 静态核验通过（全程零动轮，双黄金备份完好）。
+    - **快速回滚至 `v2.9.0`**：
+      `cp -a /home/wheeltec/backup_gm_comm_node_20261217_v290.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && /home/wheeltec/build_my_app.sh && sync`
+
 ---
 
 ## 六、快速切换 / 回滚指令

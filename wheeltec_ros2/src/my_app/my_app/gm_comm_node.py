@@ -90,8 +90,8 @@ POINT_RADIUS = 0.20              # v2.8.4: 任务点判定半径 0.08->0.20m(20c
 
 # 倒车入库参数（v2.8 默认对石桥村、青山村、基站 P 全部启用开阔处掉头朝外 + 直线倒车入库）：
 # 先到目标/返航点正前方开阔处对正朝外，再直线倒车进入中心，全程带实时激光后防撞保护。
-REVERSE_PRE_OFFSET = 0.43        # v2.8.5: 0.40->0.43m，基站 P 前方 43cm 开阔点 (0.43, +0.11)，确保 Nav2 12cm 到位圈全程保持在 x>=0.31m
-HOME_REVERSE_PRE_Y = 0.11        # v2.8.5: 0.08->0.11m，返航预瞄再偏左 3cm，杜绝 Nav2 提前 SUCCEEDED 落在偏右侧掉头
+REVERSE_PRE_OFFSET = 0.43        # v2.8.5: 0.40->0.43m，基站 P 前方 43cm 开阔点 (0.43, +0.06)，确保 Nav2 12cm 到位圈全程保持在 x>=0.31m
+HOME_REVERSE_PRE_Y = 0.06        # v2.9.0: 0.11->0.06m，依然偏左 6cm 避让右侧传送带，且与基站中轴 (y=+0.01) 仅差 5cm，43cm 倒车可轻松拉正
 HOME_CENTERLINE_Y = 0.01         # v2.8.4: 0.02->0.01m，既贴近基站中心提高回库精度，又保留 1cm 避让传送带裕量
 SHIQIAO_REVERSE_PRE_OFFSET = 0.38   # v2.8: 石桥村前 38cm 开阔广场 (1.68, -0.60)，净空 ~38cm
 QINGSHAN_REVERSE_PRE_OFFSET = 0.35  # v2.8: 青山村前 35cm 开阔处 (1.63, +0.65)，净空 ~37cm
@@ -1348,10 +1348,11 @@ class GmCommNode(Node):
             if pose_now is not None:
                 gx, gy = self.reverse_pre_goal
                 pre_distance = math.hypot(pose_now[0] - gx, pose_now[1] - gy)
-                # v2.8.4: 返回基站 P 必须先进入偏左安全开阔区 (y >= +0.04 且 x >= 0.32) 才接管掉头，杜绝桥侧切回偏右蹭传送带
+                # v2.9.0: 返回基站 P 改为双边走廊接管 (0.03 <= y <= 0.11 且 x >= 0.34)，
+                # 既杜绝偏右(<+0.03)蹭传送带，也杜绝从青山村(+y侧)返航在 y=+0.20~0.23m 过早接管导致横偏拉不回
                 # v2.8.7: 村落(石桥村/青山村)早接管增加中轴对正条件 (|x - gx| <= 0.05m)，避免仍在村口左侧 8~10cm 就提前掉头
                 if self.reverse_goal == POINT_HOME:
-                    pre_pose_ready = (pose_now[1] >= 0.04 and pose_now[0] >= 0.32)
+                    pre_pose_ready = (0.03 <= pose_now[1] <= 0.11 and pose_now[0] >= 0.34)
                 else:
                     pre_pose_ready = (abs(pose_now[0] - gx) <= 0.05)
                 if pre_distance <= 0.12 and pre_pose_ready:
@@ -1400,7 +1401,9 @@ class GmCommNode(Node):
                 ay = self.reverse_approach_yaw or 0.0
                 pre_lateral = abs(-dx * math.sin(ay) + dy * math.cos(ay))
                 if self.reverse_goal == POINT_HOME:
-                    pre_ok = pre_distance <= 0.12 and pose[1] >= 0.04 and pose[0] >= 0.32
+                    pre_ok = (pre_distance <= 0.12 and
+                              0.03 <= pose[1] <= 0.13 and
+                              pose[0] >= 0.32)
                 else:
                     pre_ok = pre_distance <= 0.15
             if nav_ok or pre_ok:
@@ -1882,9 +1885,10 @@ class GmCommNode(Node):
                 if abs(math.atan2(math.sin(m_yaw_err - l_yaw_err),
                                   math.cos(m_yaw_err - l_yaw_err))) <= 0.25:
                     l_yaw_err = m_yaw_err
-            wz_l = max(-0.18, min(0.18, 1.8 * l_yaw_err))
-            if abs(l_yaw_err) > 0.035 and abs(wz_l) < 0.14:
-                wz_l = math.copysign(0.14, l_yaw_err)
+            # v2.9.0: 抬高微移航向锁死下限 0.14->0.18 rad/s、增益 1.8->2.2、触发阈值 2.0°->1.4°(0.025rad)、上限 ±0.22，防止微进拉回时被麦轮偏力带偏车头
+            wz_l = max(-0.22, min(0.22, 2.2 * l_yaw_err))
+            if abs(l_yaw_err) > 0.025 and abs(wz_l) < 0.18:
+                wz_l = math.copysign(0.18, l_yaw_err)
             twist.linear.x = self.reverse_long_dir * v_trim
             twist.angular.z = wz_l
             self.cmd_vel_pub.publish(twist)

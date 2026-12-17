@@ -501,6 +501,30 @@ ssh -t wheeltec@192.168.5.200 "/home/wheeltec/run_gm_logged.sh"
     - **快速回滚至 `v2.8.7`**：
       `cp -a /home/wheeltec/backup_gm_comm_node_20261217_v287.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && cp -a /home/wheeltec/backup_wheeltec_param_20261217_v287.yaml /home/wheeltec/wheeltec_ros2/src/turn_on_wheeltec_robot/config/wheeltec_param.yaml && /home/wheeltec/build_my_app.sh && sync`
 
+28. **`v2.9.0` 基站 P 双边走廊接管 + 微移航向强锁 + 带车斗 MPPI 动力学柔化与防过冲（2026-12-17 21:07，Tag `v2.9.0-bigmap-cargo-mppi-and-home-corridor`）**
+    - **2026-12-17 `v2.8.9` 连续 8 趟实测复盘（`gm_20261217_201940.log` + `nav2_20261217_201924.log`，19:20 新图 `71edda4d` 干净无污染）**：
+      - **已达标项**：8/8 连续完成、**0 次后雷达误刹停、0 重试、0 TF 丢帧、0 `0x04`**；8 趟中 7 趟纵向误差压至 **`0.1~0.9 cm`**（含青山村 `-4.8 cm`、基站 `-3.3 cm` 停后 AMCL 跳变均自动微进拉回）；
+      - **定位到的 2 项残留问题**：
+        1. **基站 P 横向偶发不稳定（第 3 趟 `+12.5 cm`、第 5 趟 `+9.9 cm` 且微进带偏到 `5.9°`）**：`HOME_REVERSE_PRE_Y = 0.11 m` 偏左过大，且 `check_nav_status()` 返航早接管只限制下界 `y >= 0.04`、漏设上界，从青山村（`+y` 侧）返航刚抵 `y = +0.23 m` 即取消 Nav2 开始掉头（初始横偏 `+22.4 cm`，在 `44~50 cm` 倒距与 `±11°` 蟹行限幅下几何上最多拉回 `~7 cm`）；同时 `long_trim` 转向死区下限 `0.14 rad/s` 偏低于麦轮低速转向起转力矩；
+        2. **装车斗后行驶中途过冲贴障碍导致 9~19 s “思考”停顿（8 趟共 `9× Optimizer fail`、`3× Collision Ahead`、`2× Failed to make progress`）**：加装车斗使整车质量与转动惯量上升，而 MPPI 与 `velocity_smoother` 仍沿用空车 `vx_max = 0.20 / ax = ±0.80 / wz_max = 1.80` 及偏轻的 `ObstaclesCritic.repulsion_weight = 3.5`，入弯制动过冲 3~5 cm 扎入膨胀区后触发全轨迹碰撞重规划。
+    - **车端前置备份（均已 `sync` 落盘，两份黄金归档原封未动）**：
+      - `/home/wheeltec/backup_gm_comm_node_20261217_v289.py`（MD5 `f8845d109c6515adf486a5355d1f24a2`）
+      - `/home/wheeltec/backup_param_mini_mec_20261217_v289.yaml`（MD5 `ba1afd4672116635b26bfc21b1fb42e4`）
+    - **本次代码与参数升级（全部核心安全不变量 100% 保留：纯 `DiffDrive`/`vy=0`、禁清局部代价地图、`collision_margin_distance=0.06`、`global_costmap.inflation_radius=0.15/15.0`、分级 `transform_tolerance 1.0/0.6/0.5`、`wheeltec_param.yaml` 车尾连续屏蔽 `aaf854b7`）**：
+      - **[gm_comm_node.py](file:///home/kekeke/桌面/Git-ROS/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py)**（新 MD5：`3a04680e1e2abbe1cb78281026611196`）：
+        - `HOME_REVERSE_PRE_Y: 0.11 → 0.06 m`（保持偏左 6 cm 远离右侧传送带，与中轴 `y=+0.01` 仅差 5 cm）；
+        - 基站 `POINT_HOME` 早接管改为**双边走廊 `0.03 <= y <= 0.11` 且 `x >= 0.34`**（Nav2 失败回退 `pre_ok` 同步收紧为 `0.03 <= y <= 0.13` 且 `x >= 0.32`），杜绝从青山村返航在 `y=+0.20~0.23 m` 过早接管；
+        - 阶段 3b `long_trim` 航向锁死加强：`kp: 1.8 → 2.2`、转向死区起转下限 `0.14 → 0.18 rad/s`、触发阈值 `2.0° → 1.4° (0.025 rad)`、上限 `±0.22 rad/s`，防止低速微进拉回时被麦轮偏力带偏车头；
+      - **[param_mini_mec.yaml](file:///home/kekeke/桌面/Git-ROS/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml)**（新 MD5：`a00d76247a74227272ffd85e439e66ce`，`install/` 软链同步指向 `src/`）：
+        - `FollowPath` 动力学柔化适配带车斗惯性：`vx_max: 0.20 → 0.17`（制动距离缩减 28%）、`ax_max/ax_min: ±0.80 → ±0.55`、`wz_max: 1.80 → 1.40`、`rotate_to_heading_angular_vel: 1.8 → 1.3`、`max_angular_accel: 3.5 → 2.2`；
+        - `ObstaclesCritic.repulsion_weight: 3.5 → 6.0`（不动 `0.06 m` 碰撞裕量、不缩窄桥口通道，仅增强桥道与栏杆间居中排斥力）；
+        - `velocity_smoother` 同步匹配包络：`max_velocity: [0.17, 0.0, 1.40]`、`min_velocity: [-0.10, 0.0, -1.40]`、`max_accel: [0.60, 0.12, 2.20]`、`max_decel: [-0.60, -0.12, -2.20]`。
+    - **验证结果**：
+      - 本地 YAML 安全不变量校验 + 23 项仿真回归测试全部通过（含基站双边走廊拦截 `y=+0.23/+0.14/+0.02` 与 `x=0.33`、最坏边界 `y=+11 cm` 回中轴收敛、高死区强偏力 `long_trim` 航向抑制与干净地面零震荡、以及 `v2.8.8`/`v2.8.9` 全部自适应倒车与细缝鬼影过滤用例）；
+      - 车端 `my_app` 2.66 s 编译完成并 `sync` 刷盘，Docker `ros2` 内静态导入与 `install/` YAML 实载校验全部通过（全程零动轮，双黄金备份完好）。
+    - **快速回滚至 `v2.8.9`**：
+      `cp -a /home/wheeltec/backup_gm_comm_node_20261217_v289.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && cp -a /home/wheeltec/backup_param_mini_mec_20261217_v289.yaml /home/wheeltec/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml && /home/wheeltec/build_my_app.sh && sync`
+
 ---
 
 ## 六、快速切换 / 回滚指令

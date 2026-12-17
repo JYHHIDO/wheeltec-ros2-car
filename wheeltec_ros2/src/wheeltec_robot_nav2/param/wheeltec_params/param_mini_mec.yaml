@@ -119,8 +119,8 @@ controller_server:
       primary_controller: "nav2_mppi_controller::MPPIController" #MPPI控制器
       angular_dist_threshold: 0.50  #开启出发/拐弯原地先转向对准路径，避免歪着扎进桥口栏杆
       forward_sampling_distance: 0.35
-      rotate_to_heading_angular_vel: 1.8
-      max_angular_accel: 3.5
+      rotate_to_heading_angular_vel: 1.3 #v2.9.0: 1.8->1.3 适配装车斗后更大转动惯量，减少原地急甩尾扫障碍
+      max_angular_accel: 2.2 #v2.9.0: 3.5->2.2 柔化角加减速，抑制过弯外甩与车头抖动
       simulate_ahead_time: 0.5 #v2.6: 1.0->0.5 缩短原地旋转前瞻，进村末端转向更干脆
       rotate_to_goal_heading: True
     
@@ -130,12 +130,12 @@ controller_server:
       vx_std: 0.15      #Vx 的抽样标准差
       vy_std: 0.03      #与原厂 DiffDrive 一致（DiffDrive 模型不使用 vy）
       wz_std: 0.25      #Wz（角速度）的抽样标准差
-      vx_max: 0.20 #兼顾制动距离      #目标最大前进速度（米/秒）
+      vx_max: 0.17 #v2.9.0: 0.20->0.17 适配带车斗整车惯性，制动距离缩减28%，大幅减少入弯过冲扎进膨胀区触发Optimizer fail
       vx_min: -0.10 #允许窄小场地低速倒车，但限制在 0.10m/s     #目标最大反向速度（米/秒）
       vy_max: 0.0       #DiffDrive 差速模式：禁止横移，先转向再直行
-      wz_max: 1.80 #进一步降低转弯幅度      #最大旋转速度（弧度/秒）
-      ax_max: 0.80 #1.5
-      ax_min: -0.80  #-1.5
+      wz_max: 1.40 #v2.9.0: 1.80->1.40 匹配带车斗转动惯量，减少急拐外甩
+      ax_max: 0.55 #v2.9.0: 0.80->0.55 柔化加减速让MPPI提前柔和减速入弯
+      ax_min: -0.55 #v2.9.0: -0.80->-0.55 避免冲到障碍前急刹过冲
       ay_max: 0.0
       # az_max 在 Humble MPPI 中未声明，使用 max_angular_accel 控制最大角加速度
       iteration_count: 1 #迭代次数
@@ -172,7 +172,7 @@ controller_server:
       ObstaclesCritic:
         enabled: true
         cost_power: 1
-        repulsion_weight: 3.5 #权重参数，通常优先选择成本较低的空间中的路线。
+        repulsion_weight: 6.0 #v2.9.0: 3.5->6.0 增强桥道与栏杆间居中行驶排斥力，不动collision_margin(0.06)不缩窄通道
         critical_weight: 50.0 #v2.6: 30.0->50.0 强化临界避障惩罚，拒绝蹭白色栅栏底座
         consider_footprint: true #是否使用点成本（如果机器人是圆形的或者计算能力低）或计算 SE2 足迹成本
         collision_cost: 10000.0 #应用于轨迹中真实碰撞的成本。
@@ -397,10 +397,10 @@ velocity_smoother:
     smoothing_frequency: 20.0
     scale_velocities: false
     feedback: "OPEN_LOOP"
-    max_velocity: [0.20, 0.0, 1.80]    #DiffDrive 差速模式：锁死 vy=0.0
-    min_velocity: [-0.10, 0.0, -1.80]
-    max_accel: [1.00, 0.12, 3.50]
-    max_decel: [-1.00, -0.12, -3.50]
+    max_velocity: [0.17, 0.0, 1.40]    #v2.9.0: [0.20,0,1.80]->[0.17,0,1.40] 与MPPI同步，DiffDrive锁死vy=0.0
+    min_velocity: [-0.10, 0.0, -1.40]
+    max_accel: [0.60, 0.12, 2.20]      #v2.9.0: [1.00,0.12,3.50]->[0.60,0.12,2.20] 适配带车斗惯性柔化加减速
+    max_decel: [-0.60, -0.12, -2.20]
     odom_duration: 0.1
     deadband_velocity: [0.0, 0.0, 0.0]
     velocity_timeout: 1.0

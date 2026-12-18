@@ -138,22 +138,27 @@ REVERSE_REAR_MIN_CLUSTER_POINTS = 5  # v2.8.9: 车尾后防撞要求连续有效
 REVERSE_MAP_REAR_HALF_WIDTH = 0.140  # 地图后防撞检查半宽(m): 覆盖车宽0.116+车斗余量，同时严格避开基站P右侧传送带像素
 REVERSE_MAP_REAR_STOP_DIST = 0.08    # 车尾距地图静态障碍(如机械臂底座/墙体) <8cm 平稳刹停（给车斗后沿留 ~4~5cm 净空，不干扰P点11cm后墙）
 REVERSE_MAP_REAR_MAX_CHECK = 0.60    # 地图后防撞最大前瞻距离 (m)
-REVERSE_STALL_MIN_SPEED = 0.065      # 触发物理堵转检测的最小倒车指令速度 (m/s)，避开正常低速起步与防卡死初段
+REVERSE_STALL_MIN_SPEED = 0.032      # v2.9.4: 0.065->0.032 覆盖末端低速爬行段(0.036~0.064m/s)，防末端轻顶盲区机械臂不触发堵转停机
 REVERSE_STALL_HARD_WINDOW = 1.1      # 强指令下里程计硬堵转(<1.2cm)即停窗口 (s)
 REVERSE_STALL_SLIP_WINDOW = 1.5      # 强指令下轮子打滑但AMCL零进展(<1.2cm)即停窗口 (s)
 REVERSE_STALL_MIN_PROGRESS = 0.012   # 堵转判定最小有效位移阈值 (1.2cm)
 
-# v2.8.3 导航失败死锁重试前的实时激光微退脱困参数（平时正常行驶 0 干预）
+# v2.8.3 / v2.9.4 导航失败死锁重试前的双保险微移脱困参数（实时激光 + /map 静态障碍 + 硬堵转停机；平时正常行驶 0 干预）
 ESCAPE_MIN_REAR_START = 0.13     # 允许微退脱困的最小车尾净空 (m)
-ESCAPE_REAR_STOP_DIST = 0.07     # 微退过程实时车尾防撞刹停阈值 (m)
-ESCAPE_MIN_FRONT_START = 0.15    # 车尾受阻时允许微进脱困的最小车头净空 (m)
-ESCAPE_FRONT_STOP_DIST = 0.08    # 微进过程实时车头防撞刹停阈值 (m)
+ESCAPE_REAR_STOP_DIST = 0.07     # 微退过程实时车尾/地图防撞刹停阈值 (m)
+ESCAPE_MIN_FRONT_START = 0.15    # 允许微进脱困的最小车头净空 (m)
+ESCAPE_FRONT_STOP_DIST = 0.08    # 微进过程实时车头/地图防撞刹停阈值 (m)
+ESCAPE_FWD_PREF_CLEAR = 0.25     # v2.9.4: 车头净空>=25cm且前角未顶死时优先微进驶离（车头0盲区，严禁往60°后盲区乱退）
+ESCAPE_MAP_REAR_SAFE_PREF = 0.22 # v2.9.4: 车尾静态地图净空<22cm时优先微进脱离车位/机械臂
+ESCAPE_FRONT_CORNER_JAM = 0.045  # v2.9.4: 前角净空<4.5cm(贴角顶住)且后方激光+地图均安全时才优先微退
 ESCAPE_BACK_DIST = 0.12          # 单次微退最大距离 (m)
-ESCAPE_FWD_DIST = 0.08           # 单次微进最大距离 (m)
+ESCAPE_FWD_DIST = 0.18           # v2.9.4: 0.08->0.18m 一次平稳前移即可从最深村位完整驶出 11.6cm 内切致命占用区
 ESCAPE_BACK_SPEED = 0.08         # 微退速度 (m/s)
-ESCAPE_FWD_SPEED = 0.07          # 微进速度 (m/s)
+ESCAPE_FWD_SPEED = 0.08          # v2.9.4: 0.07->0.08m/s 适配带车斗起步破静摩擦
 ESCAPE_SENSE_SEC = 0.30          # 脱困前采集实时激光帧窗口 (s)
-ESCAPE_MAX_MOVE_SEC = 2.2        # 单次脱困移动硬超时 (s)
+ESCAPE_MAX_MOVE_SEC = 2.6        # v2.9.4: 2.2->2.6s 覆盖 18cm@0.08m/s 平稳微进时限
+ESCAPE_STALL_WINDOW = 0.9        # v2.9.4: 脱困移动物理硬堵转检测窗口 (s)
+ESCAPE_STALL_MIN_PROGRESS = 0.010  # v2.9.4: 脱困窗口内最小有效位移 (1.0cm)
 ESCAPE_POST_WAIT_SEC = 0.6       # 脱困停稳后等待 local_costmap(6Hz) 刷新时间 (s)
 
 # ========== 异常上报 (状态如实汇报, 不介入底层控制) ==========
@@ -244,6 +249,7 @@ class GmCommNode(Node):
         self.escape_dir = 0
         self.escape_target_dist = 0.0
         self.escape_wz_bias = 0.0
+        self.escape_stall_hist = []
         # 异常上报状态: fault_code=None 表示无故障; 故障期间状态保持"故障",
         # 期望状态暂存于 _desired_status, 待故障恢复后自动生效
         self.fault_code = None
@@ -367,14 +373,14 @@ class GmCommNode(Node):
         self.scan_sub = self.create_subscription(
             LaserScan, '/scan', self._on_scan, scan_qos)
 
-        # v2.9.2: 仅当显式开启 enable_map_rear_bumper 时才订阅 /map（默认关，严格按指定坐标到位）
-        if self.enable_map_rear_bumper:
-            map_qos = QoSProfile(
-                depth=1,
-                reliability=ReliabilityPolicy.RELIABLE,
-                durability=DurabilityPolicy.TRANSIENT_LOCAL)
-            self.map_sub = self.create_subscription(
-                OccupancyGrid, '/map', self._on_map, map_qos)
+        # v2.9.4: 始终订阅 /map (TRANSIENT_LOCAL 启动仅下发1次，<5ms零运行开销)，
+        # 供失败脱困自检规避 60° 车尾雷达盲区内的静态障碍/机械臂；倒车常规虚拟后防撞仍受 enable_map_rear_bumper(默认关) 控制
+        map_qos = QoSProfile(
+            depth=1,
+            reliability=ReliabilityPolicy.RELIABLE,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self.map_sub = self.create_subscription(
+            OccupancyGrid, '/map', self._on_map, map_qos)
 
         # 定位健康检查 (1Hz): 定位/里程计链路异常时如实上报"故障"状态
         self.health_timer = self.create_timer(HEALTH_CHECK_PERIOD,
@@ -814,9 +820,10 @@ class GmCommNode(Node):
         except Exception as e:
             self.get_logger().warning(f"解析静态地图 /map 异常: {e}")
 
-    def _calc_map_rear_clearance(self, mx, my, yaw):
-        """v2.9.1/v2.9.2: 计算车尾(CAR_REAR_X)距静态地图后方成簇障碍的最近净空(m)，未启用或无障碍返回 inf"""
-        if not getattr(self, 'enable_map_rear_bumper', False):
+    def _calc_map_rear_clearance(self, mx, my, yaw, force=False):
+        """v2.9.1/v2.9.4: 计算车尾(CAR_REAR_X)距静态地图后方成簇障碍的最近净空(m)。
+        force=False 时遵循 enable_map_rear_bumper(默认关)；force=True 用于脱困自检强制防盲区倒退撞臂。"""
+        if not force and not getattr(self, 'enable_map_rear_bumper', False):
             return float('inf')
         cells = self._map_occ_cells
         if not cells:
@@ -836,6 +843,30 @@ class GmCommNode(Node):
                 front_edge_bx = bx + half_res
                 if lo_bx <= front_edge_bx <= hi_bx:
                     clr = max(0.0, CAR_REAR_X - front_edge_bx)
+                    if clr < best:
+                        best = clr
+        return best
+
+    def _calc_map_front_clearance(self, mx, my, yaw):
+        """v2.9.4: 计算车头(CAR_FRONT_X)距静态地图前方成簇障碍的最近净空(m)，用于脱困微进安全校验。"""
+        cells = self._map_occ_cells
+        if not cells:
+            return float('inf')
+        c = math.cos(yaw)
+        s = math.sin(yaw)
+        half_res = self._map_half_res
+        best = float('inf')
+        lo_bx = CAR_FRONT_X - 0.04
+        hi_bx = CAR_FRONT_X + REVERSE_MAP_REAR_MAX_CHECK
+        for cx, cy in cells:
+            dx = cx - mx
+            dy = cy - my
+            bx = dx * c + dy * s
+            by = -dx * s + dy * c
+            if abs(by) <= REVERSE_MAP_REAR_HALF_WIDTH:
+                back_edge_bx = bx - half_res
+                if lo_bx <= back_edge_bx <= hi_bx:
+                    clr = max(0.0, back_edge_bx - CAR_FRONT_X)
                     if clr < best:
                         best = clr
         return best
@@ -1259,6 +1290,7 @@ class GmCommNode(Node):
         self.escape_dir = 0
         self.escape_target_dist = 0.0
         self.escape_wz_bias = 0.0
+        self.escape_stall_hist = []
         self.front_min_clearance = float('inf')
         self.rear_min_clearance = float('inf')
         self.left_min_clearance = float('inf')
@@ -1285,6 +1317,7 @@ class GmCommNode(Node):
         self.escape_dir = 0
         self.escape_target_dist = 0.0
         self.escape_wz_bias = 0.0
+        self.escape_stall_hist = []
 
     def _escape_control(self):
         """20Hz 脱困状态机：sense(采集激光) -> move(限距+实时激光防撞微移) -> settle(等局部代价地图刷新) -> _do_retry。"""
@@ -1312,7 +1345,7 @@ class GmCommNode(Node):
             fr_c = self.fr_min_clearance
             rl_c = self.rl_min_clearance
             rr_c = self.rr_min_clearance
-            front_tight = min(f_c, fl_c, fr_c)
+            front_corner_min = min(fl_c, fr_c)
             odom = self.get_odom_pose()
             if odom is None:
                 self.get_logger().warning("脱困自检：odom_combined 不可用，跳过微退直接重试")
@@ -1320,11 +1353,45 @@ class GmCommNode(Node):
                 self.retry_timer = self.create_timer(1.0, self._do_retry)
                 return
 
-            if (r_c >= ESCAPE_MIN_REAR_START and
-                    (front_tight < 0.12 or l_c < 0.07 or ri_c < 0.07 or r_c >= f_c)):
+            # v2.9.4: 联合实时激光 + /map 静态障碍判定前后真实净空，彻底杜绝 60° 车尾雷达盲区把机械臂误判成 9.99m 而倒退撞臂
+            map_pose = self.get_current_pose()
+            map_r_c = (
+                self._calc_map_rear_clearance(map_pose[0], map_pose[1], map_pose[2], force=True)
+                if map_pose is not None else float('inf'))
+            map_f_c = (
+                self._calc_map_front_clearance(map_pose[0], map_pose[1], map_pose[2])
+                if map_pose is not None else float('inf'))
+            eff_r_c = min(r_c, map_r_c)
+            eff_f_c = min(f_c, map_f_c)
+            can_fwd = eff_f_c >= ESCAPE_MIN_FRONT_START
+            can_back = eff_r_c >= ESCAPE_MIN_REAR_START
+            # 车头 0 盲区优先原则：正前畅通且(后方受限/近静态障碍 或 前方开阔>=25cm且前角未顶死<4.5cm)时优先平稳微进驶离；
+            # 仅当前方受阻或前角贴障(<4.5cm)且后方激光+地图均确认安全时，才执行平稳微退
+            prefer_fwd = can_fwd and (
+                (not can_back) or
+                (map_r_c < ESCAPE_MAP_REAR_SAFE_PREF) or
+                (eff_f_c >= ESCAPE_FWD_PREF_CLEAR and front_corner_min >= ESCAPE_FRONT_CORNER_JAM)
+            )
+
+            if prefer_fwd:
+                self.escape_dir = 1
+                self.escape_target_dist = min(
+                    ESCAPE_FWD_DIST, max(0.05, eff_f_c - ESCAPE_FRONT_STOP_DIST))
+                self.escape_wz_bias = 0.0
+                self.escape_odom_start = odom
+                self.escape_odom_yaw_start = odom[2]
+                self.escape_stall_hist = [(0.0, 0.0)]
+                self.escape_phase = 'move'
+                self.escape_elapsed = 0.0
+                self.get_logger().info(
+                    f"激光脱困启动：前方畅通优先平稳微进 {self.escape_target_dist*100:.1f}cm "
+                    f"(前={min(f_c,9.99):.2f}m 图前={min(map_f_c,9.99):.2f}m "
+                    f"后={min(r_c,9.99):.2f}m 图后={min(map_r_c,9.99):.2f}m "
+                    f"左前={min(fl_c,9.99):.2f}m 右前={min(fr_c,9.99):.2f}m)")
+            elif can_back:
                 self.escape_dir = -1
                 self.escape_target_dist = min(
-                    ESCAPE_BACK_DIST, max(0.06, r_c - ESCAPE_REAR_STOP_DIST))
+                    ESCAPE_BACK_DIST, max(0.06, eff_r_c - ESCAPE_REAR_STOP_DIST))
                 # 第 1 次重试保持纯直线后退（绝不甩尾蹭墙）；若第 2 次仍卡且一侧空旷，叠加轻柔撇头角速度
                 self.escape_wz_bias = 0.0
                 if self.nav_retry_count >= 2:
@@ -1334,28 +1401,32 @@ class GmCommNode(Node):
                         self.escape_wz_bias = -0.18
                 self.escape_odom_start = odom
                 self.escape_odom_yaw_start = odom[2]
+                self.escape_stall_hist = [(0.0, 0.0)]
                 self.escape_phase = 'move'
                 self.escape_elapsed = 0.0
                 self.get_logger().info(
                     f"激光脱困启动：平稳微退 {self.escape_target_dist*100:.1f}cm "
-                    f"(前={min(f_c,9.99):.2f}m 后={min(r_c,9.99):.2f}m "
+                    f"(前={min(f_c,9.99):.2f}m 图前={min(map_f_c,9.99):.2f}m "
+                    f"后={min(r_c,9.99):.2f}m 图后={min(map_r_c,9.99):.2f}m "
                     f"左前={min(fl_c,9.99):.2f}m 右前={min(fr_c,9.99):.2f}m "
                     f"wz={self.escape_wz_bias:+.2f})")
-            elif f_c >= ESCAPE_MIN_FRONT_START:
+            elif can_fwd:
                 self.escape_dir = 1
                 self.escape_target_dist = min(
-                    ESCAPE_FWD_DIST, max(0.05, f_c - ESCAPE_FRONT_STOP_DIST))
+                    ESCAPE_FWD_DIST, max(0.05, eff_f_c - ESCAPE_FRONT_STOP_DIST))
                 self.escape_wz_bias = 0.0
                 self.escape_odom_start = odom
                 self.escape_odom_yaw_start = odom[2]
+                self.escape_stall_hist = [(0.0, 0.0)]
                 self.escape_phase = 'move'
                 self.escape_elapsed = 0.0
                 self.get_logger().info(
                     f"激光脱困启动：车尾空间偏紧，平稳微进 {self.escape_target_dist*100:.1f}cm "
-                    f"(前={min(f_c,9.99):.2f}m 后={min(r_c,9.99):.2f}m)")
+                    f"(前={min(f_c,9.99):.2f}m 图前={min(map_f_c,9.99):.2f}m "
+                    f"后={min(r_c,9.99):.2f}m 图后={min(map_r_c,9.99):.2f}m)")
             else:
                 self.get_logger().warning(
-                    f"脱困自检：前后净空均不足(前={min(f_c,9.99):.2f}m 后={min(r_c,9.99):.2f}m)，"
+                    f"脱困自检：前后净空均不足(前={min(eff_f_c,9.99):.2f}m 后={min(eff_r_c,9.99):.2f}m)，"
                     f"跳过微移直接按原计划重试")
                 self._stop_escape()
                 self.retry_timer = self.create_timer(1.0, self._do_retry)
@@ -1375,15 +1446,37 @@ class GmCommNode(Node):
                      dy * math.sin(self.escape_odom_yaw_start))
             travelled = max(0.0, self.escape_dir * along)
             scan_fresh = (time.monotonic() - self.rear_scan_stamp) < 0.5
+            map_pose = self.get_current_pose()
+            map_r_c = (
+                self._calc_map_rear_clearance(map_pose[0], map_pose[1], map_pose[2], force=True)
+                if (map_pose is not None and self.escape_dir < 0) else float('inf'))
+            map_f_c = (
+                self._calc_map_front_clearance(map_pose[0], map_pose[1], map_pose[2])
+                if (map_pose is not None and self.escape_dir > 0) else float('inf'))
+
+            self.escape_stall_hist.append((self.escape_elapsed, travelled))
+            while (len(self.escape_stall_hist) > 2 and
+                   self.escape_elapsed - self.escape_stall_hist[0][0] > ESCAPE_STALL_WINDOW + 0.15):
+                self.escape_stall_hist.pop(0)
+            stall_ref = None
+            for entry in self.escape_stall_hist:
+                if (self.escape_elapsed - entry[0]) >= ESCAPE_STALL_WINDOW:
+                    stall_ref = entry
 
             stop_reason = None
             if scan_fresh and self.escape_dir < 0 and self.rear_min_clearance < ESCAPE_REAR_STOP_DIST:
                 stop_reason = f"车尾激光防撞({self.rear_min_clearance:.2f}m)"
+            elif self.escape_dir < 0 and map_r_c < ESCAPE_REAR_STOP_DIST:
+                stop_reason = f"车尾地图防撞({map_r_c:.2f}m)"
             elif scan_fresh and self.escape_dir > 0 and self.front_min_clearance < ESCAPE_FRONT_STOP_DIST:
                 stop_reason = f"车头激光防撞({self.front_min_clearance:.2f}m)"
+            elif self.escape_dir > 0 and map_f_c < ESCAPE_FRONT_STOP_DIST:
+                stop_reason = f"车头地图防撞({map_f_c:.2f}m)"
             elif scan_fresh and self.escape_wz_bias != 0.0 and (
                     self.right_min_clearance < 0.025 or self.left_min_clearance < 0.025):
                 stop_reason = "侧边激光防撞(<2.5cm)"
+            elif stall_ref is not None and (travelled - stall_ref[1]) < ESCAPE_STALL_MIN_PROGRESS:
+                stop_reason = f"脱困物理堵转停机({(travelled - stall_ref[1])*100:.1f}cm)"
             elif travelled >= self.escape_target_dist:
                 stop_reason = "达到目标脱困位移"
             elif self.escape_elapsed >= ESCAPE_MAX_MOVE_SEC:
@@ -1449,11 +1542,12 @@ class GmCommNode(Node):
                 pre_distance = math.hypot(pose_now[0] - gx, pose_now[1] - gy)
                 # v2.9.0: 返回基站 P 改为双边走廊接管 (0.03 <= y <= 0.11 且 x >= 0.34)，
                 # 既杜绝偏右(<+0.03)蹭传送带，也杜绝从青山村(+y侧)返航在 y=+0.20~0.23m 过早接管导致横偏拉不回
-                # v2.8.7: 村落(石桥村/青山村)早接管增加中轴对正条件 (|x - gx| <= 0.05m)，避免仍在村口左侧 8~10cm 就提前掉头
+                # v2.9.4: 村落(石桥村/青山村)早接管中轴对正门限收紧 0.05->0.025m(2.5cm)，
+                # 避免从左侧斜桥进村刚到 gx-4.7cm 就过早接管导致初始横偏 5~6cm、倒车歪斜贴障
                 if self.reverse_goal == POINT_HOME:
                     pre_pose_ready = (0.03 <= pose_now[1] <= 0.11 and pose_now[0] >= 0.34)
                 else:
-                    pre_pose_ready = (abs(pose_now[0] - gx) <= 0.05)
+                    pre_pose_ready = (abs(pose_now[0] - gx) <= 0.025)
                 if pre_distance <= 0.12 and pre_pose_ready:
                     self.get_logger().info(
                         f"已达开阔预瞄点附近 ({pose_now[0]:.2f},{pose_now[1]:+.2f}, 距预瞄 {pre_distance:.3f}m)，"

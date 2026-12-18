@@ -578,6 +578,29 @@ ssh -t wheeltec@192.168.5.200 "/home/wheeltec/run_gm_logged.sh"
     - **快速回滚至 `v2.9.2`**：
       `cp -a /home/wheeltec/backup_param_mini_mec_20261217_v292.yaml /home/wheeltec/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml && sync`
 
+32. **`v2.9.4` 修复脱困盲区倒退撞臂 Bug + 末端低速堵转保护 + 村口中轴收紧与黄金过桥手感回归（2026-12-18 09:20，Tag `v2.9.4-bigmap-safe-forward-escape-and-smooth-bridge`）**
+    - **2026-12-18 `v2.9.3` 实测复盘（`gm_20261218_084721.log` / `nav2_20261218_084704.log`、`gm_20261218_085048.log` / `nav2_20261218_085035.log` + 今早 `08:46:41` 新图 `c673a284`）**：
+      1. **定位“依旧撞臂 + 返航 28 次 `GridBased failed` 雪崩”核心代码 Bug**：今早新图 `c673a284` 本身 `0.00°` 对正（昨晚 `9ce8740d` 曾偏 `-8.75°`），新图石桥村机械臂/左侧障碍位于 `x=1.53~1.68, y=-0.88~-1.07`；小车按指令停在 `(1.616,-0.976)` / `(1.624,-0.927)` 时距障碍仅 `4.1~6.9 cm < 11.6 cm`（`LETHAL` 占用区），返航规划连续 28 次失败触发 `_escape_control()`。此时车头正对完全空旷主路（`前=9.99m, 右前=9.99m`），但车尾机械臂躲在 60° 雷达硬件盲区内被误读成 `后=9.99m`，旧脱困条件 `r_c >= f_c`（`inf >= inf` 为 `True`）与 `左前=0.06m < 0.12m` 竟连续两次往盲区倒退 `10.4 + 11.9 = 22.3 cm` 把车尾硬顶进机械臂（同步复查证实 12-17 `21:27:46` / `21:35:04` 两次 `实际位移=0.0cm` 也是同一 Bug）；
+      2. **定位倒车末端轻蹭未停机与倒车偏斜**：末端减速至 `0.037~0.045 m/s` 低于旧硬堵转门槛 `0.065 m/s`；村落早接管 `|x-gx|<=5 cm` 在 `gx-4.7 cm` 即切掉 Nav2，初始横偏达 `+4.6~+5.7 cm`，停稳时左侧净空仅 `0.8 cm` 被迫跳过 `final_trim` 留偏 `-3.6 cm / -4.6°`；
+      3. **定位 `08:47` 去程桥中 `6 次 Optimizer fail` 卡顿**：`ObstaclesCritic.repulsion_weight=6.0` + `global_costmap.inflation=0.18/14.0` 在窄桥叠加实时雷达噪点时排斥力过重。
+    - **车端前置备份（均已 `sync` 落盘，两份黄金归档 `v2.4-GOLDEN` / `v2.8.4-GOLDEN` 原封未动）**：
+      - `/home/wheeltec/backup_gm_comm_node_20261218_v293.py`（MD5 `b8fcef157529ad168450727cadaa36c4`）
+      - `/home/wheeltec/backup_param_mini_mec_20261218_v293.yaml`（MD5 `eb9c85c3e878bb3e219be839b6543f4f`）
+    - **本次代码与参数升级（全部核心安全不变量保留：纯 `DiffDrive`/`vy=0`、安全行为树禁清局部代价地图、`collision_margin_distance=0.06`、`critical_weight=50.0`、`PathAlignCritic=26.0`、分级 `transform_tolerance 1.0/0.6/0.5`、`wheeltec_param.yaml` `aaf854b7`、基站 `P` 双边走廊与带车斗柔顺速度 `vx_max=0.17`）**：
+      - **[gm_comm_node.py](file:///home/kekeke/桌面/Git-ROS/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py)**（新 MD5：`4b13b7095b2ff8fd5b2a4f62bd83cacc`）：
+        - **脱困 `_escape_control()` 双重感知与车头 0 盲区优先微进**：始终以 `TRANSIENT_LOCAL` 订阅 `/map`（启动单次解析 `<5ms` 零运行开销），新增 `_calc_map_front_clearance` 及 `_calc_map_rear_clearance(..., force=True)` 供脱困强制规避 60° 后盲区静态障碍；正前方畅通且（后方受限/静态后距 `<22 cm` 或前方 `≥25 cm` 且前角未顶死 `≥4.5 cm`）时优先平稳向前微进 **`18 cm`**（`ESCAPE_FWD_DIST: 0.08→0.18m`，`ESCAPE_FWD_SPEED: 0.07→0.08m/s`，`ESCAPE_MAX_MOVE_SEC: 2.2→2.6s`），一次完整驶出 `11.6 cm` 致命占用区；脱困移动期同步叠加 `/map` 前后防撞与 **`0.9 s / <1.0 cm` 物理硬堵转停机**；
+        - **倒车硬堵转/打滑即停覆盖末端爬行段**：`REVERSE_STALL_MIN_SPEED: 0.065 → 0.032 m/s`，末端慢速接触机械臂亦可在 `1.1 s` 内停机；常规倒车 `enable_map_rear_bumper` 保持默认 `False` 不干扰指定坐标精度；
+        - **收紧村落早接管中轴门限**：`abs(pose_now[0] - gx): 0.05 → 0.025 m`（`2.5 cm`），进石桥村/青山村先对正中轴再掉头。
+      - **[param_mini_mec.yaml](file:///home/kekeke/桌面/Git-ROS/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml)**（新 MD5：`6c20c5a04bdf569c4b4d422d33cbcbc7`，`install/` 软链同步）：
+        - `FollowPath.ObstaclesCritic.repulsion_weight: 6.0 → 4.2`（兼顾居中且消除窄桥噪点死锁）；
+        - `global_costmap.inflation_layer: 0.18 / 14.0 → 0.15 / 15.0`（回归黄金 `v2.8.4` 顺滑过桥手感）。
+    - **石桥村新图 `c673a284` 实测居中安全空位参考**：车体 `(1.72~1.75, -0.82~-0.85)`（对应控制台 `x ≈ 1.92~1.95, y ≈ 2.07~2.10`），距最近障碍 `18~20 cm > 11.6 cm`，四面净空全正、返航 0 报错。
+    - **验证结果**：
+      - 本地基于今早真图 `c673a284` 的 `test_v294_suite.py` **14/14 全通**（复现 `08:53` 与 `08:47` 均自动选择前移 `18 cm` 且一次退出 `11.6 cm` 致命区；`19:21` 顶栏杆仍准确微退；低速 `0.038 m/s` 堵转与打滑堵转均及时停机；正常爬行零误停）；
+      - 车端 `my_app` 1.47 s 编译完成并 `sync` 刷盘，Docker `ros2` 内静态导入与 `install/` YAML 实载校验通过（`src`/`build`/`install` MD5 完全一致，全程零动轮，双黄金备份完好）。
+    - **快速回滚至 `v2.9.3`**：
+      `cp -a /home/wheeltec/backup_gm_comm_node_20261218_v293.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && cp -a /home/wheeltec/backup_param_mini_mec_20261218_v293.yaml /home/wheeltec/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml && /home/wheeltec/build_my_app.sh && sync`
+
 ---
 
 ## 六、快速切换 / 回滚指令

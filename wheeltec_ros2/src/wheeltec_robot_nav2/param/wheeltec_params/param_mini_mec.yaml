@@ -100,8 +100,8 @@ controller_server:
     # Progress checker parameters
     progress_checker: #进度检查器
       plugin: "nav2_controller::SimpleProgressChecker"
-      required_movement_radius: 0.25 #0.5 #所需运动半径
-      movement_time_allowance: 8.0 #10.0 #移动时间容差
+      required_movement_radius: 0.15 #v2.9.6: 0.25->0.15m 更快识别MPPI零速卡滞，兼顾原地180°掉头+起步
+      movement_time_allowance: 5.5 #v2.9.6: 8.0->5.5s 缩短无进展冻结等待（正常180°掉头~3.2s+起步15cm仅~4.2s）
     # Goal checker parameters
     #precise_goal_checker:
     #  plugin: "nav2_controller::SimpleGoalChecker"
@@ -111,7 +111,7 @@ controller_server:
     general_goal_checker: #目标检查器
       stateful: True
       plugin: "nav2_controller::SimpleGoalChecker"
-      xy_goal_tolerance: 0.12    #0.08->0.12 进框后干脆收敛，避免贴立柱死磕
+      xy_goal_tolerance: 0.06    #v2.9.6: 0.12->0.06 防止青山村/石桥村与+y返航P在距中轴10cm处提前判成功绕过早接管走廊
       yaw_goal_tolerance: 0.20    #0.12->0.20(~11.5deg) 放宽末端航向容差，减少死角微调
     # DWB parameters
     FollowPath: 
@@ -141,6 +141,7 @@ controller_server:
       iteration_count: 1 #迭代次数
       prune_distance: 1.5 #路径上距离机器人最近点的距离（米）
       enforce_path_inversion: false
+      reset_period: 0.45 #v2.9.6: Humble默认1.0->0.45s(远大于8Hz周期0.125s)，首次ClearGlobalCostmap恢复(~0.75s)即触发Optimizer reset打破局部极小冻结
       transform_tolerance: 0.5 #v2.8.5: 0.3->0.5 放宽 MPPI TF 容差，消除 EKF 10Hz 节拍间隙外推报错
       temperature: 0.3 #根据成本选择轨迹，0表示使用成本最佳的控制，巨大的值将导致仅取所有轨迹的平均值而不考虑成本。
       gamma: 0.015 #平滑度（高）和低能耗（低）之间的权衡,保持默认值

@@ -621,6 +621,34 @@ ssh -t wheeltec@192.168.5.200 "/home/wheeltec/run_gm_logged.sh"
     - **快速回滚至 `v2.9.4`**：
       `cp -a /home/wheeltec/backup_gm_comm_node_20261218_v294.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && cp -a /home/wheeltec/backup_param_mini_mec_20261218_v294.yaml /home/wheeltec/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml && /home/wheeltec/build_my_app.sh && sync`
 
+34. **`v2.9.6` 修复青山村与 `+y` 返航中轴早停偏移、摆正静摩擦卡死超时及 MPPI 17s 无进展冻结（2026-12-18 21:42，Tag `v2.9.6-bigmap-qingshan-centerline-and-stall-fix`）**
+    - **2026-12-18 `v2.9.5` 两轮实测复盘（`11:43` 石桥村 4 轮 8 趟 + `13:05` 青山村 2 轮 + 石桥村 1 轮共 14 趟，`e0066a1a` 图）**：
+      1. **历史最佳基础能力**：`11:43` 石桥村 8/8 一次直达（后 4 趟全零报错，石桥村均偏 `1.45 cm / 1.2°`、基站 `P` 均偏 `1.6 cm / 1.7°`）；`13:05` 6/6 全部一次成功、0 次任务失败、0 次规划失败；
+      2. **定位青山村 `-13.3/-5.0 cm` 与 `+y` 返航基站 `+6.1~6.4 cm` 偏移核心根因**：
+         - `general_goal_checker.xy_goal_tolerance=0.12 m` 导致顺向进场时在距中轴还差 `9.4~9.7 cm`（青山村 `1.563 vs 1.66` / `1.646 vs 1.74`）或基站 `y=+0.144 m` 处即抢先判 `SUCCEEDED`，绕过了 `gm_comm_node` 的 `2.5 cm` / 走廊早接管门控；同时基站走廊上限 `y<=+0.11 m` 距中轴 `y=+0.01 m` 仍有 `10 cm` 横偏；
+         - `QINGSHAN_REVERSE_PRE_OFFSET=0.35 m` 在三站点中最短且预瞄点净空较窄（`0.21~0.25 m`）；
+         - 14 趟中有 13 趟倒车结束残留正向 `yaw_err (+2°~+14.9°)`（带车斗光滑地垫倒车存在持续顺时针偏航拖拽与轻微 `-Y_body` 侧滑），旧阶段 2 转向限幅 `±0.30 rad/s` 与死区下限 `0.18 rad/s` 压制力偏弱，且收尾旋转会额外引起 `3~4 cm` 纵向偏移；
+      3. **定位 `13:08:51` 摆正 `12 s` 超时与全趟 `10~12 s` 偏慢根因**：带车斗后 `0.22 rad/s` 仍接近原地旋转静摩擦临界，14 趟中凡触发 `3~4°` AMCL 航向复核均卡在 `0.22 rad/s` 耗时 `4.0~4.4 s`，`13:08:47` `-3.5°` 卡满 4 秒撞上 12 s 超时；
+      4. **定位 `13:07:38~55` `remaining=0.66 m` 17 秒无进展冻结根因**：MPPI 温启动控制序列陷入近零速局部极小（0 次 `Optimizer fail` 但低于带车斗起步静摩擦），首次 `Failed to make progress`（等待 `8.0 s`）后 `ClearGlobalCostmap` 仅耗时 `0.75 s < Humble 默认 reset_period=1.0 s`，未触发 `Optimizer reset`，导致又白白卡了第二个 `8.0 s` 直至 `Wait(1s)` 超过 `1.0 s` 触发 `Optimizer reset` 后瞬间恢复 4 秒直达。
+    - **车端前置备份（均已 `sync` 落盘，两份黄金归档 `v2.4-GOLDEN` / `v2.8.4-GOLDEN` 原封未动）**：
+      - `/home/wheeltec/backup_gm_comm_node_20261218_v295.py`（MD5 `e0d76844dffc077aaaa85db3ff1f84fd`）
+      - `/home/wheeltec/backup_param_mini_mec_20261218_v295.yaml`（MD5 `f472e8d98b13e88e567a42f208f9eb3b`）
+    - **本次代码与参数升级（无固定偏置补丁，全部核心安全不变量完整保留：`DiffDrive`/`vy=0`、禁清局部代价地图安全行为树、`global_costmap 0.22/12.0`、`repulsion_weight=5.0`、`collision_margin_distance=0.06`、`critical_weight=50.0`、`PathAlignCritic=26.0`、分级 `transform_tolerance 1.0/0.6/0.5`、`wheeltec_param.yaml` `aaf854b7`、5 束连续后防撞簇、`/map` 辅助前移脱困与 `0.032 m/s` 低速堵转停机）**：
+      - **[param_mini_mec.yaml](file:///home/kekeke/桌面/Git-ROS/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml)**（新 MD5：`1020089ba6b25bcfe48c740e210f53a3`，`install/` 软链同步）：
+        - `general_goal_checker.xy_goal_tolerance: 0.12 → 0.06`（保持 `yaw_goal_tolerance=0.20`），杜绝 Nav2 在距中轴 `10 cm` 处抢先判成功；对中进场时仍由 `gm_comm_node` 在 `12 cm` 处无缝早接管，零末端磨蹭；
+        - `progress_checker`: `required_movement_radius: 0.25 → 0.15`、`movement_time_allowance: 8.0 → 5.5`（兼容 180° 原地掉头+起步，同时缩短零速卡滞检出时间 `2.5 s`）；
+        - `FollowPath.reset_period: 0.45`（实测已确认 Humble `libmppi_controller.so` 原生支持；远大于 8 Hz 周期 `0.125 s` 无误重置，又小于 `ClearGlobalCostmap` 的 `~0.75 s`，首次恢复即触发 `Optimizer reset` 杜绝双倍 17 s 冻结）。
+      - **[gm_comm_node.py](file:///home/kekeke/桌面/Git-ROS/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py)**（新 MD5：`d33b5ecfc574e7f96ae137ba6bce3eb3`）：
+        - `QINGSHAN_REVERSE_PRE_OFFSET: 0.35 → 0.42 m`（真图 `e0066a1a` 上 `(1.66, 0.57)` / `(1.74, 0.55)` 净空增宽 `+5~6 cm` 至 `0.27~0.30 m`，同时拉长倒车纠偏段对齐基站 `P`）；
+        - 基站 `P` 早接管双边走廊收紧为 `0.025 <= y <= 0.085` 且 `x >= 0.35`（围绕 `y=+0.06` 对中，封堵 `+0.108 m` 边沿接管并严格保右侧传送带安全）；
+        - 阶段 1 `align` 与阶段 3a `final_trim` 加入**自适应破静摩擦角速度抬升**（`align` 巡航 `0.65→0.80`、基准下限 `0.22→0.26`、`final_trim` `0.22→0.25`，每 `0.25 s` 实测 `odom` 转角 `<0.7°` 步进 `+0.04 rad/s`，最高 `0.46`/`0.40`，**一转开立刻清零防过冲**），消除 `12 s` 摆正超时并将单趟摆正从 `10~12 s` 缩至 `~4~5 s`；
+        - 阶段 2 `reverse` 强化横向回中蟹行与抗顺时针偏航能力（`REVERSE_STRAIGHT_DIST: 0.12→0.14 m`、蟹行斜率 `3.0→3.8` / 上限 `±11°→±12.6°`、航向增益 `2.2/2.4→2.5/2.8`、转向死区下限 `0.18→0.22`、限幅 `±0.30→±0.42 rad/s`），让末段以 `<2°` 拉直到点，免触发收尾旋转位移。
+    - **验证结果**：
+      - 本地 `test_v296_suite.py` **21/21 全通**（含全部 14 项 `v2.9.4`/`v2.9.5` 历史回归 + 青山村 `0.42 m` 真图净空、基站 `13:08:39` `+0.108` 拦截、复现 `13:08:47` `-3.5°` 静摩擦自抬破滞与瞬时清零防过冲、青山村/基站含顺时针拖拽闭环倒车仿真、`param_mini_mec.yaml` 安全不变量核验）；
+      - 车端 `my_app` 1.79 s 编译完成并 `sync` 刷盘，Docker `ros2` 内确认 `libmppi_controller.so` 含 `reset_period` 且静态导入/`install/` YAML 校验全通（`src`/`build`/`install` MD5 完全一致，全程零动轮，双黄金备份完好）。
+    - **快速回滚至 `v2.9.5`**：
+      `cp -a /home/wheeltec/backup_gm_comm_node_20261218_v295.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && cp -a /home/wheeltec/backup_param_mini_mec_20261218_v295.yaml /home/wheeltec/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml && /home/wheeltec/build_my_app.sh && sync`
+
 ---
 
 ## 六、快速切换 / 回滚指令

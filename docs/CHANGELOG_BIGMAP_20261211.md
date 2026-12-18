@@ -601,6 +601,26 @@ ssh -t wheeltec@192.168.5.200 "/home/wheeltec/run_gm_logged.sh"
     - **快速回滚至 `v2.9.3`**：
       `cp -a /home/wheeltec/backup_gm_comm_node_20261218_v293.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && cp -a /home/wheeltec/backup_param_mini_mec_20261218_v293.yaml /home/wheeltec/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml && /home/wheeltec/build_my_app.sh && sync`
 
+33. **`v2.9.5` 调优全局膨胀与局部排斥消除第一段斜桥/绕行走廊擦边（`0.22/12.0` + `repulsion=5.0`）+ 脱困起步堵转窗口微调（2026-12-18 10:55，Tag `v2.9.5-bigmap-centered-bridges-and-escape-stall-tune`）**
+    - **2026-12-18 `v2.9.4` 多机联调与动态加障实测复盘（`gm_20261218_101911.log` + `nav2_20261218_101159.log` + 新图 `e0066a1a`，`0x13 交接机械臂` 与 `0x00 控制台` 在线）**：
+      1. **亮点验证**：`v2.9.4` 村落 `2.5 cm` 早接管直接命中中轴，石桥村 `(1.65, -0.90)` 实际停位 **`(1.638, -0.898)`**，误差仅 **`1.2 cm / 0.8°`**（纵向仅 **`2 mm`**）；返航 `10:34:22` 检测到斜桥动态加障后 1 秒内变道绕行并成功回到基站 `P`（纵向误差 **`0.0 mm`**）；
+      2. **定位第一段斜桥与返航绕行通道擦边根因**：`v2.9.4` 回调至 `global_costmap.inflation_radius=0.15 / 15.0` 后，规划器将第一段 `63.6 cm` 斜桥参考线贴在距白栏杆仅 **`15.0 cm`** 处（车半宽 `11.6 cm`，车轮距栏杆仅 `~1~3 cm`），触发 `4 次 Optimizer fail`；返航动态绕行经过 `60 cm` 竖直走廊（`x=1.38..1.98`，正中 `x=1.68`）时参考线贴在 `x=1.38+0.15=1.53 m`，小车在 `(1.53, 0.04)` 处左前贴到 `1 cm`（右侧白空 `35+ cm`）；
+      3. **微退脱困起步过早掐断**：`10:34:44` 后方 `9.99 m` 空旷微退时，带车斗破静摩擦偏慢，刚退 `0.9 cm` 即触发 `0.9 s` 堵转停机。
+    - **车端前置备份（均已 `sync` 落盘，两份黄金归档 `v2.4-GOLDEN` / `v2.8.4-GOLDEN` 原封未动）**：
+      - `/home/wheeltec/backup_gm_comm_node_20261218_v294.py`（MD5 `4b13b7095b2ff8fd5b2a4f62bd83cacc`）
+      - `/home/wheeltec/backup_param_mini_mec_20261218_v294.yaml`（MD5 `6c20c5a04bdf569c4b4d422d33cbcbc7`）
+    - **本次代码与参数升级（全部核心安全不变量保留：纯 `DiffDrive`/`vy=0`、安全行为树禁清局部代价地图、`collision_margin_distance=0.06`、`critical_weight=50.0`、`PathAlignCritic=26.0`、分级 `transform_tolerance 1.0/0.6/0.5`、`wheeltec_param.yaml` `aaf854b7`、基站 `P` 双边走廊、`/map` 辅助前移脱困与低速 `0.032 m/s` 堵转保护）**：
+      - **[param_mini_mec.yaml](file:///home/kekeke/桌面/Git-ROS/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml)**（新 MD5：`f472e8d98b13e88e567a42f208f9eb3b`，`install/` 软链同步）：
+        - `global_costmap.inflation_layer`：**`inflation_radius: 0.15 → 0.22`**、**`cost_scaling_factor: 15.0 → 12.0`**（实景新图 `e0066a1a` 及历史 3 张图叠加 `+5 cm` 实时激光验证：第一段斜桥净空由 `15.0 cm → 22.4 cm`、返航封桥绕行通道直走 **`x=1.68` 正中线**、基站 `P` 起步无 S 弯、全图无障碍 0 误绕远）；
+        - `FollowPath.ObstaclesCritic.repulsion_weight`：**`4.2 → 5.0`**（避开 `6.0` 过激卡顿，同时增强过桥与动态绕障居中裕量）。
+      - **[gm_comm_node.py](file:///home/kekeke/桌面/Git-ROS/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py)**（新 MD5：`e0d76844dffc077aaaa85db3ff1f84fd`）：
+        - `ESCAPE_STALL_WINDOW: 0.9 → 1.3 s`（给带车斗起步破静摩擦留足裕量，防空旷微退过早掐断，仍保留硬顶机械臂安全停机）。
+    - **验证结果**：
+      - 本地基于新图 `e0066a1a` 及历史 3 张图的 7 路线 `+5 cm` 激光与封桥仿真 + `test_v294_suite.py` **14/14 全通**；
+      - 车端 `my_app` 1.54 s 编译完成并 `sync` 刷盘，Docker `ros2` 内静态导入与 `install/` YAML 实载核验通过（`src`/`build`/`install` MD5 完全一致，全程零动轮，双黄金备份完好）。
+    - **快速回滚至 `v2.9.4`**：
+      `cp -a /home/wheeltec/backup_gm_comm_node_20261218_v294.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && cp -a /home/wheeltec/backup_param_mini_mec_20261218_v294.yaml /home/wheeltec/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml && /home/wheeltec/build_my_app.sh && sync`
+
 ---
 
 ## 六、快速切换 / 回滚指令

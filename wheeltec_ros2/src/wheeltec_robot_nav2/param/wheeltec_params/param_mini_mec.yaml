@@ -172,7 +172,7 @@ controller_server:
       ObstaclesCritic:
         enabled: true
         cost_power: 1
-        repulsion_weight: 4.2 #v2.9.4: 6.0->4.2 回调过桥排斥力（介于v2.8.4的3.5与v2.9.0的6.0之间），兼顾居中且消除窄桥叠加噪点触发Optimizer fail停顿
+        repulsion_weight: 5.0 #v2.9.5: 4.2->5.0 温和抬高局部居中排斥力（避开6.0过激卡顿），增强过桥与动态绕障边距
         critical_weight: 50.0 #v2.6: 30.0->50.0 强化临界避障惩罚，拒绝蹭白色栅栏底座
         consider_footprint: true #是否使用点成本（如果机器人是圆形的或者计算能力低）或计算 SE2 足迹成本
         collision_cost: 10000.0 #应用于轨迹中真实碰撞的成本。
@@ -302,8 +302,8 @@ global_costmap:
         map_subscribe_transient_local: True
       inflation_layer: #膨胀层参数
         plugin: "nav2_costmap_2d::InflationLayer"  #膨胀层插件
-        cost_scaling_factor: 15.0  # v2.9.4: 14.0->15.0 回归黄金 v2.8.4 全局膨胀手感，消除窄桥叠加雷达噪点卡顿
-        inflation_radius: 0.15  # v2.9.4: 0.18->0.15 回归黄金 v2.8.4 顺畅走近路斜桥，同时保留 v2.9.0 柔和车斗速度与加速度
+        cost_scaling_factor: 12.0  # v2.9.5: 15.0->12.0 配合0.22m全局膨胀把斜桥与绕行通道全局线推回正中线，且叠加+5cm激光全图0误绕远
+        inflation_radius: 0.22  # v2.9.5: 0.15->0.22 消除第一段斜桥(15cm->22.4cm)及返航绕行竖廊(x=1.53->1.68正中)擦边过障
       always_send_full_costmap: True               #是否每次更新时都发送完整的成本图，而不是更新
   global_costmap_client:
     ros__parameters:

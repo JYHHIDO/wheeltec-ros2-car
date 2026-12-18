@@ -157,7 +157,7 @@ ESCAPE_BACK_SPEED = 0.08         # 微退速度 (m/s)
 ESCAPE_FWD_SPEED = 0.08          # v2.9.4: 0.07->0.08m/s 适配带车斗起步破静摩擦
 ESCAPE_SENSE_SEC = 0.30          # 脱困前采集实时激光帧窗口 (s)
 ESCAPE_MAX_MOVE_SEC = 2.6        # v2.9.4: 2.2->2.6s 覆盖 18cm@0.08m/s 平稳微进时限
-ESCAPE_STALL_WINDOW = 0.9        # v2.9.4: 脱困移动物理硬堵转检测窗口 (s)
+ESCAPE_STALL_WINDOW = 1.3        # v2.9.5: 0.9->1.3s 给带车斗起步破静摩擦留足裕量，防空旷微退0.9cm时误掐断，同时保留防顶臂安全
 ESCAPE_STALL_MIN_PROGRESS = 0.010  # v2.9.4: 脱困窗口内最小有效位移 (1.0cm)
 ESCAPE_POST_WAIT_SEC = 0.6       # 脱困停稳后等待 local_costmap(6Hz) 刷新时间 (s)
 

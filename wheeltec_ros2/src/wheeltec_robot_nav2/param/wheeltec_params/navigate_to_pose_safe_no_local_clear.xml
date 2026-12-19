@@ -1,11 +1,9 @@
 <!--
-  v2.6 / v2.9.7 Safe Behavior Tree for 2.5m x 2.5m Big Map:
+  v2.6 Safe Behavior Tree for 2.5m x 2.5m Big Map:
   1. Never clears local_costmap (eliminates 100-167ms blind forward lunges into light white fences).
   2. Keeps 1 Hz ComputePathToPose + ClearGlobalCostmap so dynamic obstacles on return trips
      trigger online replanning and lane changes cleanly.
-  3. v2.9.7 RecoveryActions: Sequence(ClearGlobalCostmap + Wait 1s) -> BackUp 0.15m @ 0.08m/s.
-     Combining ClearGlobal + Wait(1s) exceeds MPPI default reset_period (1.0s) so the VERY FIRST
-     recovery guarantees Optimizer reset without lowering reset_period mid-bridge.
+  3. RecoveryActions: ClearGlobalCostmap only -> Wait 1s -> BackUp 0.15m @ 0.08m/s.
 -->
 <root main_tree_to_execute="MainTree">
   <BehaviorTree ID="MainTree">
@@ -22,10 +20,8 @@
       <ReactiveFallback name="RecoveryFallback">
         <GoalUpdated/>
         <RoundRobin name="RecoveryActions">
-          <Sequence name="ClearGlobalAndReset">
-            <ClearEntireCostmap name="ClearGlobalCostmap-Subtree" service_name="global_costmap/clear_entirely_global_costmap"/>
-            <Wait wait_duration="1"/>
-          </Sequence>
+          <ClearEntireCostmap name="ClearGlobalCostmap-Subtree" service_name="global_costmap/clear_entirely_global_costmap"/>
+          <Wait wait_duration="1"/>
           <BackUp backup_dist="0.15" backup_speed="0.08"/>
         </RoundRobin>
       </ReactiveFallback>

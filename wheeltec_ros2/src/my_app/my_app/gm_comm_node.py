@@ -95,17 +95,17 @@ REVERSE_PRE_OFFSET = 0.43        # v2.8.5: 0.40->0.43m，基站 P 前方 43cm �
 HOME_REVERSE_PRE_Y = 0.06        # v2.9.0: 0.11->0.06m，依然偏左 6cm 避让右侧传送带，且与基站中轴 (y=+0.01) 仅差 5cm，43cm 倒车可轻松拉正
 HOME_CENTERLINE_Y = 0.01         # v2.8.4: 0.02->0.01m，既贴近基站中心提高回库精度，又保留 1cm 避让传送带裕量
 SHIQIAO_REVERSE_PRE_OFFSET = 0.38   # v2.8: 石桥村前 38cm 开阔广场 (1.68, -0.60)，净空 ~38cm
-QINGSHAN_REVERSE_PRE_OFFSET = 0.42  # v2.9.6: 0.35->0.42m 青山村前 42cm 更开阔区 (1.66,+0.57 净空0.30m>+5cm)，加长直线倒车纠偏段对齐基站P
+QINGSHAN_REVERSE_PRE_OFFSET = 0.35  # v2.8: 青山村前 35cm 开阔处 (1.63, +0.65)，净空 ~37cm
 REVERSE_TRIGGER_RADIUS = 0.15
 SHIQIAO_APPROACH_YAW = math.pi / 2.0
 QINGSHAN_APPROACH_YAW = -math.pi / 2.0
 
-# v2.8.8 / v2.9.6 三段式 AMCL 闭环精倒车 + 自适应破静摩擦摆正 + 速度自适应预测刹停 + 双向纵向微调（无固定偏移补丁）
-REVERSE_ALIGN_TOL = 0.044            # 阶段1摆正容差 (~2.5°)，配合自适应破静摩擦起转不卡滞不过冲，终态由阶段2/3压进 <=1.7°
+# v2.8.8 三段式 AMCL 闭环精倒车 + 速度自适应预测刹停 + 双向纵向微调参数（无固定偏移补丁）
+REVERSE_ALIGN_TOL = 0.044            # 阶段1摆正容差 (~2.5°)，兼顾麦轮 0.22 rad/s 静摩擦起转不震荡，终态由阶段2/3压进 <=1.7°
 REVERSE_ALIGN_SETTLE_TICKS = 5       # 停转后静置 0.25s (5×50ms) 等 AMCL 稳住再复核/取距
 REVERSE_RECHECK_MIN = 0.044          # 阶段1停稳后 AMCL 航向复核阈值 (~2.5°)
 REVERSE_RECHECK_MAX = 0.50           # AMCL 复核上限 (~28.6°)，防止异常跳变乱转
-REVERSE_STRAIGHT_DIST = 0.14         # v2.9.6: 0.12->0.14m 末端 14cm 专心锁航向拉直，减少到点残留偏角从而免触发收尾旋转位移
+REVERSE_STRAIGHT_DIST = 0.12         # 阶段2末端 12cm 将横向纠偏置零，专心锁死目标航向
 REVERSE_CRUISE_SPEED = 0.11          # 阶段2倒车巡航速度 (m/s)
 REVERSE_DECEL_DIST = 0.18            # 阶段2末端 18cm 连续比例减速，取代恒速硬刹
 REVERSE_BASE_CREEP_SPEED = 0.036     # 阶段2末端基础爬行速度 (m/s)，卡滞时按实测车速自适应抬升
@@ -200,16 +200,10 @@ class GmCommNode(Node):
         self.reverse_aligned = False
         self.reverse_align_ok_count = 0
         self.reverse_align_recheck_count = 0
-        self.reverse_align_stall_yaw = None
-        self.reverse_align_stall_ticks = 0
-        self.reverse_align_boost = 0.0
         self.reverse_trim_elapsed = 0.0
         self.reverse_trim_settle_ticks = 0
         self.reverse_trim_active = False
         self.reverse_trim_ok_count = 0
-        self.reverse_trim_stall_yaw = None
-        self.reverse_trim_stall_ticks = 0
-        self.reverse_trim_boost = 0.0
         self.reverse_vel_est = 0.0
         self.reverse_travel_hist = []
         self.reverse_stall_ticks = 0
@@ -1546,11 +1540,12 @@ class GmCommNode(Node):
             if pose_now is not None:
                 gx, gy = self.reverse_pre_goal
                 pre_distance = math.hypot(pose_now[0] - gx, pose_now[1] - gy)
-                # v2.9.6: 返回基站 P 双边走廊收紧至 (0.025 <= y <= 0.085 且 x >= 0.35)，
-                # 围绕预瞄点 y=+0.06m 仅留 ±2.5~3.5cm，杜绝从青山村(+y侧)在 y=+0.11m 边沿过早接管导致 +10.9cm 大横偏，
-                # 同时严格保持 y>=+0.025m 防右侧蹭传送带；村落保持 |x - gx| <= 2.5cm 配合 Nav2 xy_goal_tolerance=0.06m 居中进场
+                # v2.9.0: 返回基站 P 改为双边走廊接管 (0.03 <= y <= 0.11 且 x >= 0.34)，
+                # 既杜绝偏右(<+0.03)蹭传送带，也杜绝从青山村(+y侧)返航在 y=+0.20~0.23m 过早接管导致横偏拉不回
+                # v2.9.4: 村落(石桥村/青山村)早接管中轴对正门限收紧 0.05->0.025m(2.5cm)，
+                # 避免从左侧斜桥进村刚到 gx-4.7cm 就过早接管导致初始横偏 5~6cm、倒车歪斜贴障
                 if self.reverse_goal == POINT_HOME:
-                    pre_pose_ready = (0.025 <= pose_now[1] <= 0.085 and pose_now[0] >= 0.35)
+                    pre_pose_ready = (0.03 <= pose_now[1] <= 0.11 and pose_now[0] >= 0.34)
                 else:
                     pre_pose_ready = (abs(pose_now[0] - gx) <= 0.025)
                 if pre_distance <= 0.12 and pre_pose_ready:
@@ -1600,7 +1595,7 @@ class GmCommNode(Node):
                 pre_lateral = abs(-dx * math.sin(ay) + dy * math.cos(ay))
                 if self.reverse_goal == POINT_HOME:
                     pre_ok = (pre_distance <= 0.12 and
-                              0.025 <= pose[1] <= 0.13 and
+                              0.03 <= pose[1] <= 0.13 and
                               pose[0] >= 0.32)
                 else:
                     pre_ok = pre_distance <= 0.15
@@ -1649,16 +1644,10 @@ class GmCommNode(Node):
         self.reverse_aligned = False
         self.reverse_align_ok_count = 0
         self.reverse_align_recheck_count = 0
-        self.reverse_align_stall_yaw = None
-        self.reverse_align_stall_ticks = 0
-        self.reverse_align_boost = 0.0
         self.reverse_trim_elapsed = 0.0
         self.reverse_trim_settle_ticks = 0
         self.reverse_trim_active = False
         self.reverse_trim_ok_count = 0
-        self.reverse_trim_stall_yaw = None
-        self.reverse_trim_stall_ticks = 0
-        self.reverse_trim_boost = 0.0
         self.reverse_vel_est = 0.0
         self.reverse_travel_hist = []
         self.reverse_stall_ticks = 0
@@ -1738,16 +1727,10 @@ class GmCommNode(Node):
         self.reverse_aligned = False
         self.reverse_align_ok_count = 0
         self.reverse_align_recheck_count = 0
-        self.reverse_align_stall_yaw = None
-        self.reverse_align_stall_ticks = 0
-        self.reverse_align_boost = 0.0
         self.reverse_trim_elapsed = 0.0
         self.reverse_trim_settle_ticks = 0
         self.reverse_trim_active = False
         self.reverse_trim_ok_count = 0
-        self.reverse_trim_stall_yaw = None
-        self.reverse_trim_stall_ticks = 0
-        self.reverse_trim_boost = 0.0
         self.reverse_vel_est = 0.0
         self.reverse_travel_hist = []
         self.reverse_stall_ticks = 0
@@ -1816,9 +1799,6 @@ class GmCommNode(Node):
             err = math.atan2(math.sin(self.reverse_odom_target_yaw - odom[2]),
                              math.cos(self.reverse_odom_target_yaw - odom[2]))
             if abs(err) <= REVERSE_ALIGN_TOL or self.reverse_align_elapsed >= 12.0:
-                self.reverse_align_stall_yaw = None
-                self.reverse_align_stall_ticks = 0
-                self.reverse_align_boost = 0.0
                 if self.reverse_align_elapsed >= 12.0:
                     self.get_logger().warning(
                         f"摆正超时(12s, 残余误差={math.degrees(err):.1f}deg)，按当前朝向进入直线倒车")
@@ -1838,9 +1818,6 @@ class GmCommNode(Node):
                         if REVERSE_RECHECK_MIN < abs(map_yaw_err) <= REVERSE_RECHECK_MAX:
                             self.reverse_align_recheck_count += 1
                             self.reverse_align_ok_count = 0
-                            self.reverse_align_stall_yaw = None
-                            self.reverse_align_stall_ticks = 0
-                            self.reverse_align_boost = 0.0
                             self.reverse_odom_target_yaw = math.atan2(
                                 math.sin(odom[2] + map_yaw_err),
                                 math.cos(odom[2] + map_yaw_err))
@@ -1880,26 +1857,8 @@ class GmCommNode(Node):
                         f"初始中轴横向偏移={self.reverse_lat0:+.3f}m，开始闭环倒车")
             else:
                 self.reverse_align_ok_count = 0
-                # v2.9.6: 自适应破静摩擦角速度抬升（带车斗 0.22 rad/s 偶发卡死 4s 致 12s 超时）：
-                # 每 0.25s 实测 odom 转角 <0.7° 即步进 +0.04 rad/s (最高 0.46)，一旦转开立刻清零防过冲
-                if self.reverse_align_stall_yaw is None:
-                    self.reverse_align_stall_yaw = odom[2]
-                    self.reverse_align_stall_ticks = 0
-                else:
-                    dyaw_prog = abs(math.atan2(
-                        math.sin(odom[2] - self.reverse_align_stall_yaw),
-                        math.cos(odom[2] - self.reverse_align_stall_yaw)))
-                    if dyaw_prog >= 0.012:
-                        self.reverse_align_stall_yaw = odom[2]
-                        self.reverse_align_stall_ticks = 0
-                        self.reverse_align_boost = 0.0
-                    else:
-                        self.reverse_align_stall_ticks += 1
-                        if self.reverse_align_stall_ticks >= 5:
-                            self.reverse_align_boost = min(0.20, self.reverse_align_boost + 0.04)
-                            self.reverse_align_stall_ticks = 0
-                raw_w = max(-0.80, min(0.80, 1.5 * err))
-                min_w = min(0.46, 0.26 + self.reverse_align_boost)
+                raw_w = max(-0.65, min(0.65, 1.4 * err))
+                min_w = 0.22
                 if abs(raw_w) < min_w:
                     raw_w = math.copysign(min_w, err)
                 twist.angular.z = raw_w
@@ -1937,9 +1896,6 @@ class GmCommNode(Node):
                 self.reverse_trim_active = True
                 self.reverse_trim_elapsed = 0.0
                 self.reverse_trim_ok_count = 0
-                self.reverse_trim_stall_yaw = None
-                self.reverse_trim_stall_ticks = 0
-                self.reverse_trim_boost = 0.0
                 self.get_logger().info(
                     f"启动到点收尾精摆直：AMCL航向偏差={math.degrees(map_yaw_err):+.1f}deg")
                 return
@@ -1961,9 +1917,6 @@ class GmCommNode(Node):
                 math.cos(ay - map_now[2]))
             if (abs(map_yaw_err) <= REVERSE_FINAL_TRIM_TOL or
                     self.reverse_trim_elapsed >= REVERSE_FINAL_TRIM_TIMEOUT):
-                self.reverse_trim_stall_yaw = None
-                self.reverse_trim_stall_ticks = 0
-                self.reverse_trim_boost = 0.0
                 self.cmd_vel_pub.publish(twist)
                 if self.reverse_trim_elapsed >= REVERSE_FINAL_TRIM_TIMEOUT:
                     self.reverse_trim_ok_count = 2
@@ -1976,26 +1929,9 @@ class GmCommNode(Node):
                     self._enter_long_trim()
                 return
             self.reverse_trim_ok_count = 0
-            if self.reverse_trim_stall_yaw is None:
-                self.reverse_trim_stall_yaw = odom[2]
-                self.reverse_trim_stall_ticks = 0
-            else:
-                dyaw_prog = abs(math.atan2(
-                    math.sin(odom[2] - self.reverse_trim_stall_yaw),
-                    math.cos(odom[2] - self.reverse_trim_stall_yaw)))
-                if dyaw_prog >= 0.012:
-                    self.reverse_trim_stall_yaw = odom[2]
-                    self.reverse_trim_stall_ticks = 0
-                    self.reverse_trim_boost = 0.0
-                else:
-                    self.reverse_trim_stall_ticks += 1
-                    if self.reverse_trim_stall_ticks >= 5:
-                        self.reverse_trim_boost = min(0.15, self.reverse_trim_boost + 0.04)
-                        self.reverse_trim_stall_ticks = 0
-            raw_w = max(-0.40, min(0.40, 2.0 * map_yaw_err))
-            min_trim_w = min(0.40, 0.25 + self.reverse_trim_boost)
-            if abs(raw_w) < min_trim_w:
-                raw_w = math.copysign(min_trim_w, map_yaw_err)
+            raw_w = max(-0.35, min(0.35, 2.0 * map_yaw_err))
+            if abs(raw_w) < 0.22:
+                raw_w = math.copysign(0.22, map_yaw_err)
             twist.angular.z = raw_w
             self.cmd_vel_pub.publish(twist)
             return
@@ -2163,11 +2099,10 @@ class GmCommNode(Node):
                 if abs(math.atan2(math.sin(m_yaw_err - l_yaw_err),
                                   math.cos(m_yaw_err - l_yaw_err))) <= 0.25:
                     l_yaw_err = m_yaw_err
-            # v2.9.7: 放宽微移航向锁死死区 1.4°->2.5°(0.044rad) 并柔和化力矩 (1.6 / 下限0.14 / 上限0.18)，
-            # 防止低速微进拉回(0.038m/s)时因 1.5° 小波动猛打 0.18 rad/s 把刚摆直的车头反向扭歪到 -6.5°
-            wz_l = max(-0.18, min(0.18, 1.6 * l_yaw_err))
-            if abs(l_yaw_err) > 0.044 and abs(wz_l) < 0.14:
-                wz_l = math.copysign(0.14, l_yaw_err)
+            # v2.9.0: 抬高微移航向锁死下限 0.14->0.18 rad/s、增益 1.8->2.2、触发阈值 2.0°->1.4°(0.025rad)、上限 ±0.22，防止微进拉回时被麦轮偏力带偏车头
+            wz_l = max(-0.22, min(0.22, 2.2 * l_yaw_err))
+            if abs(l_yaw_err) > 0.025 and abs(wz_l) < 0.18:
+                wz_l = math.copysign(0.18, l_yaw_err)
             twist.linear.x = self.reverse_long_dir * v_trim
             twist.angular.z = wz_l
             self.cmd_vel_pub.publish(twist)
@@ -2319,24 +2254,22 @@ class GmCommNode(Node):
                     REVERSE_BASE_CREEP_SPEED + self.reverse_speed_boost)
                 speed = min(REVERSE_CRUISE_SPEED, max(creep_floor, ramp_v))
             if speed_rem > REVERSE_STRAIGHT_DIST:
-                # v2.9.7: 温和蟹行回中（3.8->3.4 斜率、±12.6°->±11.5° 上限）+ 2.2 航向增益，
-                # 兼顾青山村 42cm 倒车与基站 +y 边沿稳健回中，同时杜绝小初始偏(-1.5cm)时过激蟹行反漂
+                # 前半段：目标蟹行角上限 ±11°(0.19rad) 平稳拉回中轴（3.0 斜率兼顾 3~6cm 中小横偏收敛）
                 lat_ctrl = max(-0.10, min(0.10, lat_total))
-                desired_yaw_offset = max(-0.20, min(0.20, 3.4 * lat_ctrl))
+                desired_yaw_offset = max(-0.19, min(0.19, 3.0 * lat_ctrl))
                 head_err = math.atan2(
                     math.sin(yaw_err + desired_yaw_offset),
                     math.cos(yaw_err + desired_yaw_offset))
                 wz_cmd = 2.2 * head_err
             else:
-                # 末端 14cm：横向纠偏归零，柔和锁死目标航向把车头拉直 (<2° 零耗时跳过收尾旋转)
+                # 末端 12cm：横向纠偏归零，专心锁死目标航向把车头提前拉直
                 head_err = yaw_err
                 wz_cmd = 2.4 * yaw_err
-            # v2.9.7: 低速段转向死区补偿收缓 (0.22@1.7° -> 0.17@2.5°)、限幅 ±0.42->±0.35 rad/s，
-            # 消除末段低速爬行(0.036m/s)时微偏即猛打导致的 -4.0°/-6.9° 反向过冲
-            if abs(head_err) > 0.044 and abs(wz_cmd) < 0.17:
-                wz_cmd = math.copysign(0.17, head_err)
+            # 麦轮转向死区补偿：偏差 >2.0° 时保证有效转向力矩，避免低速段拉不回直线
+            if abs(head_err) > 0.035 and abs(wz_cmd) < 0.18:
+                wz_cmd = math.copysign(0.18, head_err)
             twist.linear.x = -speed if abs(yaw_err) < 0.24 else -0.05
-            twist.angular.z = max(-0.35, min(0.35, wz_cmd))
+            twist.angular.z = max(-0.30, min(0.30, wz_cmd))
 
             # v2.9.1: 物理堵转/打滑即停保护（防范悬空机械爪或未建图盲区障碍被硬推）
             if abs(twist.linear.x) >= REVERSE_STALL_MIN_SPEED:

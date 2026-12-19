@@ -674,6 +674,18 @@ ssh -t wheeltec@192.168.5.200 "/home/wheeltec/run_gm_logged.sh"
       - 车端 `my_app` 1.29 s 编译完成并 `sync` 刷盘，Docker `ros2` 内 Python/`install/` YAML/BT XML 全量静态校验通过（`src`/`build`/`install` MD5 完全一致，全程零动轮，双黄金备份完好）。
     - **快速回滚至 `v2.9.6`**：
       `cp -a /home/wheeltec/backup_gm_comm_node_20261219_v296.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && cp -a /home/wheeltec/backup_param_mini_mec_20261219_v296.yaml /home/wheeltec/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml && cp -a /home/wheeltec/backup_bt_safe_no_local_clear_20261219_v296.xml /home/wheeltec/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/navigate_to_pose_safe_no_local_clear.xml && /home/wheeltec/build_my_app.sh && sync`
+  - **2026-12-19 09:50 `v2.9.7` 实车路测高频左右摇摆退化 → 全量回档至 `v2.9.5`（Tag `v2.9.7-rollback-to-v2.9.5`）**：
+    - **实车日志证据**（[gm_20261219_094737.log](file:///home/kekeke/桌面/大图小车/车端日志同步/recommended/gm_20261219_094737.log) + [nav2_20261219_094720.log](file:///home/kekeke/桌面/大图小车/车端日志同步/recommended/nav2_20261219_094720.log)）：
+      - 仅出发前往石桥村 14 秒即被人工叫停，用户明确反馈**“这个不行 回档 这个左右摇摆太快了”**；
+      - 日志确认 `09:48:13–15` 剩余距离从 `1.47 m` 反向增大至 `1.64 m`（剧烈左右蛇形摆动），`09:48:20` 触发 `Optimizer fail to compute path`，`09:48:23` `TaskResult.FAILED` 时右前已贴近栅栏至 `右前=0.06 m`。
+    - **根因定位**：`v2.9.7` 将 `FollowPath.wz_std` 从 `0.25` 激进拉高到 `0.45`（+80%），而小车运行在 `8 Hz / model_dt=0.125 s / iteration_count=1` 下，单步角速度采样噪声直接达 `±0.45~0.90 rad/s`（每步 `±3.2°~6.5°`），叠加 `time_steps: 24→20` 与 `angular_dist_threshold: 0.42→0.48`，引发 8 Hz 高频左右甩头振荡。
+    - **回档执行（完整回退至最近一版实车行驶平滑、无摇摆且无 `reset_period=0.45` 桥中卡停的 `v2.9.5`）**：
+      - 回档前已保留 `v2.9.7` 车端备份：`/home/wheeltec/backup_{gm_comm_node,param_mini_mec,bt_safe_no_local_clear}_20261219_v297.*`（两份黄金备份 `v2.4-GOLDEN` / `v2.8.4-GOLDEN` 完好未动）；
+      - 车端与 Git 仓库均精准恢复 `v2.9.5` 三文件并逐字节校核 MD5：
+        - `gm_comm_node.py`：`e0d76844dffc077aaaa85db3ff1f84fd`（`src`/`build`/`install` 全一致，`my_app` 1.14 s 编译完成）
+        - `param_mini_mec.yaml`：`f472e8d98b13e88e567a42f208f9eb3b`（`wz_std=0.25`、`time_steps=24`、`angular_dist_threshold=0.42`、默认 `reset_period=1.0`、`progress_checker=0.25/8.0`）
+        - `navigate_to_pose_safe_no_local_clear.xml`：`197117f90ed627f35f9c8a588b90ad6c`
+      - 已完成 Docker `ros2` 全量静态校验（`DOCKER_STATIC_VERIFY_ROLLBACK_V295_OK`，`ZERO_ROS_NODES_RUNNING`）及 `sync` 刷盘。
 
 ---
 

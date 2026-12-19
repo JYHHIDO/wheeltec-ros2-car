@@ -100,8 +100,8 @@ controller_server:
     # Progress checker parameters
     progress_checker: #进度检查器
       plugin: "nav2_controller::SimpleProgressChecker"
-      required_movement_radius: 0.20 #v2.9.7: 0.15->0.20m，配合8.0s容差避免窄斜桥低速微拐被中途误判停打断
-      movement_time_allowance: 8.0 #v2.9.7: 回调5.5->8.0s 消除21:58桥口23s连环恢复震荡；真卡滞由BT首轮ClearGlobal+Wait(1s)直接重置MPPI
+      required_movement_radius: 0.25 #0.5 #所需运动半径
+      movement_time_allowance: 8.0 #10.0 #移动时间容差
     # Goal checker parameters
     #precise_goal_checker:
     #  plugin: "nav2_controller::SimpleGoalChecker"
@@ -111,37 +111,36 @@ controller_server:
     general_goal_checker: #目标检查器
       stateful: True
       plugin: "nav2_controller::SimpleGoalChecker"
-      xy_goal_tolerance: 0.06    #v2.9.6: 0.12->0.06 防止青山村/石桥村与+y返航P在距中轴10cm处提前判成功绕过早接管走廊
+      xy_goal_tolerance: 0.12    #0.08->0.12 进框后干脆收敛，避免贴立柱死磕
       yaw_goal_tolerance: 0.20    #0.12->0.20(~11.5deg) 放宽末端航向容差，减少死角微调
     # DWB parameters
     FollowPath: 
       plugin: "nav2_rotation_shim_controller::RotationShimController" #旋转控制器
       primary_controller: "nav2_mppi_controller::MPPIController" #MPPI控制器
-      angular_dist_threshold: 0.48  #v2.9.7: 0.42->0.48(~27.5°)，避免斜桥内小折角频繁急停切原地旋转，仍保留出村/大拐弯先对正
+      angular_dist_threshold: 0.42  #v2.9.2: 0.50->0.42(~24°)，出村/拐弯先原地对准居中路径再加速，减少斜切过冲贴栏杆
       forward_sampling_distance: 0.35
       rotate_to_heading_angular_vel: 1.3 #v2.9.0: 1.8->1.3 适配装车斗后更大转动惯量，减少原地急甩尾扫障碍
       max_angular_accel: 2.2 #v2.9.0: 3.5->2.2 柔化角加减速，抑制过弯外甩与车头抖动
       simulate_ahead_time: 0.5 #v2.6: 1.0->0.5 缩短原地旋转前瞻，进村末端转向更干脆
       rotate_to_goal_heading: True
     
-      time_steps: 20    #v2.9.7: 24->20(前瞻2.5s≈42.5cm)，适配2.5m场地斜桥弯距防直冲撞墙，并降低17%树莓派MPPI算力开销
+      time_steps: 24    #候选轨迹中的时间步长（点）数（缩短前瞻并降低树莓派算力负担）
       model_dt: 0.125  #必须 >= 1/controller_frequency (1/8.0=0.125s)
       batch_size: 800   #8Hz 下恢复 800 采样数，提升路径与避障规划稳定性
       vx_std: 0.15      #Vx 的抽样标准差
       vy_std: 0.03      #与原厂 DiffDrive 一致（DiffDrive 模型不使用 vy）
-      wz_std: 0.45      #v2.9.7: 0.25->0.45(约32% wz_max，符合Nav2推荐)，大幅提升52~64cm斜桥弯道转弯采样覆盖，消除Optimizer fail与低速死锁
+      wz_std: 0.25      #Wz（角速度）的抽样标准差
       vx_max: 0.17 #v2.9.0: 0.20->0.17 适配带车斗整车惯性，制动距离缩减28%，大幅减少入弯过冲扎进膨胀区触发Optimizer fail
       vx_min: -0.10 #允许窄小场地低速倒车，但限制在 0.10m/s     #目标最大反向速度（米/秒）
       vy_max: 0.0       #DiffDrive 差速模式：禁止横移，先转向再直行
       wz_max: 1.40 #v2.9.0: 1.80->1.40 匹配带车斗转动惯量，减少急拐外甩
-      ax_max: 0.60 #v2.9.7: 0.50->0.60 与velocity_smoother.max_accel对齐，避免桥内起步加速度低估憋死在低速
+      ax_max: 0.50 #v2.9.2: 0.55->0.50 弯中加速更柔和，抑制带车斗过弯外甩
       ax_min: -0.55 #v2.9.0: -0.80->-0.55 避免冲到障碍前急刹过冲
       ay_max: 0.0
       # az_max 在 Humble MPPI 中未声明，使用 max_angular_accel 控制最大角加速度
       iteration_count: 1 #迭代次数
       prune_distance: 1.5 #路径上距离机器人最近点的距离（米）
       enforce_path_inversion: false
-      reset_period: 1.0 #v2.9.7: 回调0.45->1.0s(Humble默认)杜绝正常过桥RotationShim微转>0.45s误清MPPI温启动；真恢复由BT首轮ClearGlobal+Wait(1s)可靠触发重置
       transform_tolerance: 0.5 #v2.8.5: 0.3->0.5 放宽 MPPI TF 容差，消除 EKF 10Hz 节拍间隙外推报错
       temperature: 0.3 #根据成本选择轨迹，0表示使用成本最佳的控制，巨大的值将导致仅取所有轨迹的平均值而不考虑成本。
       gamma: 0.015 #平滑度（高）和低能耗（低）之间的权衡,保持默认值
@@ -173,7 +172,7 @@ controller_server:
       ObstaclesCritic:
         enabled: true
         cost_power: 1
-        repulsion_weight: 4.5 #v2.9.7: 5.0->4.5 配合global_costmap 0.22/12.0+PathAlign 26.0保持正中过桥，略缓52cm瓶颈双侧排斥拉锯防停顿
+        repulsion_weight: 5.0 #v2.9.5: 4.2->5.0 温和抬高局部居中排斥力（避开6.0过激卡顿），增强过桥与动态绕障边距
         critical_weight: 50.0 #v2.6: 30.0->50.0 强化临界避障惩罚，拒绝蹭白色栅栏底座
         consider_footprint: true #是否使用点成本（如果机器人是圆形的或者计算能力低）或计算 SE2 足迹成本
         collision_cost: 10000.0 #应用于轨迹中真实碰撞的成本。

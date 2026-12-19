@@ -208,6 +208,7 @@ class GmCommNode(Node):
         self.reverse_trim_settle_ticks = 0
         self.reverse_trim_active = False
         self.reverse_trim_ok_count = 0
+        self.reverse_trim_odom_target_yaw = 0.0
         self.reverse_trim_stall_yaw = None
         self.reverse_trim_stall_ticks = 0
         self.reverse_trim_boost = 0.0
@@ -1145,6 +1146,7 @@ class GmCommNode(Node):
         self.reverse_trim_settle_ticks = 0
         self.reverse_trim_active = False
         self.reverse_trim_ok_count = 0
+        self.reverse_trim_odom_target_yaw = 0.0
         self.reverse_trim_stall_yaw = None
         self.reverse_trim_stall_ticks = 0
         self.reverse_trim_boost = 0.0
@@ -1666,6 +1668,7 @@ class GmCommNode(Node):
         self.reverse_trim_settle_ticks = 0
         self.reverse_trim_active = False
         self.reverse_trim_ok_count = 0
+        self.reverse_trim_odom_target_yaw = 0.0
         self.reverse_trim_stall_yaw = None
         self.reverse_trim_stall_ticks = 0
         self.reverse_trim_boost = 0.0
@@ -1756,6 +1759,7 @@ class GmCommNode(Node):
         self.reverse_trim_settle_ticks = 0
         self.reverse_trim_active = False
         self.reverse_trim_ok_count = 0
+        self.reverse_trim_odom_target_yaw = 0.0
         self.reverse_trim_stall_yaw = None
         self.reverse_trim_stall_ticks = 0
         self.reverse_trim_boost = 0.0
@@ -1917,7 +1921,7 @@ class GmCommNode(Node):
             self.cmd_vel_pub.publish(twist)
             return
 
-        # -------- 阶段 3a：到点后原地收尾精摆直（仅偏角 >2° 且雷达安全时轻调至 <=1.7°） --------
+        # -------- 阶段 3a：到点后原地收尾精摆直（仅偏角 >2° 且雷达安全时，AMCL 定目标 + odom_yaw 高频闭环轻调至 <=1.7°） --------
         if self.reverse_phase == 'final_trim':
             if not self.reverse_trim_active:
                 self.reverse_trim_settle_ticks += 1
@@ -1948,6 +1952,11 @@ class GmCommNode(Node):
                         f"(<{REVERSE_FINAL_TRIM_MIN_CLEAR:.2f}m)，保持安全停位")
                     self._complete_reverse_arrival()
                     return
+                # v2.9.9: 起步用 AMCL 偏差换算一次 odom 目标角，旋转全程走连续无滞后的 odom_yaw 闭环，
+                # 彻底杜绝 AMCL update_min_a=3.4° 滞后导致原地转过头 8°~11° 及反复搓胎蹭偏距离
+                self.reverse_trim_odom_target_yaw = math.atan2(
+                    math.sin(odom[2] + map_yaw_err),
+                    math.cos(odom[2] + map_yaw_err))
                 self.reverse_trim_active = True
                 self.reverse_trim_elapsed = 0.0
                 self.reverse_trim_ok_count = 0
@@ -1956,7 +1965,8 @@ class GmCommNode(Node):
                 self.reverse_trim_boost = 0.0
                 tag = "微移后二次" if self.reverse_post_long_trimmed else "到点"
                 self.get_logger().info(
-                    f"启动{tag}收尾精摆直：AMCL航向偏差={math.degrees(map_yaw_err):+.1f}deg")
+                    f"启动{tag}收尾精摆直：AMCL航向偏差={math.degrees(map_yaw_err):+.1f}deg "
+                    f"(odom目标角={math.degrees(self.reverse_trim_odom_target_yaw):.1f}deg)")
                 return
 
             self.reverse_trim_elapsed += 0.05
@@ -1967,14 +1977,10 @@ class GmCommNode(Node):
                     f"收尾精摆直中侧/后净空偏紧 ({side_clear:.3f}m)，立即平稳停车")
                 self._complete_reverse_arrival()
                 return
-            map_now = self.get_current_pose()
-            if map_now is None:
-                self._complete_reverse_arrival()
-                return
-            map_yaw_err = math.atan2(
-                math.sin(ay - map_now[2]),
-                math.cos(ay - map_now[2]))
-            if (abs(map_yaw_err) <= REVERSE_FINAL_TRIM_TOL or
+            odom_yaw_err = math.atan2(
+                math.sin(self.reverse_trim_odom_target_yaw - odom[2]),
+                math.cos(self.reverse_trim_odom_target_yaw - odom[2]))
+            if (abs(odom_yaw_err) <= REVERSE_FINAL_TRIM_TOL or
                     self.reverse_trim_elapsed >= REVERSE_FINAL_TRIM_TIMEOUT):
                 self.reverse_trim_stall_yaw = None
                 self.reverse_trim_stall_ticks = 0
@@ -1985,10 +1991,17 @@ class GmCommNode(Node):
                 else:
                     self.reverse_trim_ok_count += 1
                 if self.reverse_trim_ok_count >= 2:
+                    map_now = self.get_current_pose()
+                    amcl_str = ""
+                    if map_now is not None and self.reverse_approach_yaw is not None:
+                        amcl_err = math.atan2(
+                            math.sin(ay - map_now[2]),
+                            math.cos(ay - map_now[2]))
+                        amcl_str = f" AMCL={math.degrees(amcl_err):+.1f}deg"
                     tag = "微移后二次" if self.reverse_post_long_trimmed else ""
                     self.get_logger().info(
-                        f"{tag}收尾精摆直完成，残余航向偏差={math.degrees(map_yaw_err):+.1f}deg，"
-                        f"用时={self.reverse_trim_elapsed:.1f}s")
+                        f"{tag}收尾精摆直完成，残余航向偏差={math.degrees(odom_yaw_err):+.1f}deg"
+                        f"{amcl_str}，用时={self.reverse_trim_elapsed:.1f}s")
                     if self.reverse_post_long_trimmed:
                         self._complete_reverse_arrival()
                     else:
@@ -2009,12 +2022,12 @@ class GmCommNode(Node):
                 else:
                     self.reverse_trim_stall_ticks += 1
                     if self.reverse_trim_stall_ticks >= 5:
-                        self.reverse_trim_boost = min(0.15, self.reverse_trim_boost + 0.04)
+                        self.reverse_trim_boost = min(0.12, self.reverse_trim_boost + 0.04)
                         self.reverse_trim_stall_ticks = 0
-            raw_w = max(-0.40, min(0.40, 2.0 * map_yaw_err))
-            min_trim_w = min(0.40, 0.25 + self.reverse_trim_boost)
+            raw_w = max(-0.36, min(0.36, 1.8 * odom_yaw_err))
+            min_trim_w = min(0.36, 0.24 + self.reverse_trim_boost)
             if abs(raw_w) < min_trim_w:
-                raw_w = math.copysign(min_trim_w, map_yaw_err)
+                raw_w = math.copysign(min_trim_w, odom_yaw_err)
             twist.angular.z = raw_w
             self.cmd_vel_pub.publish(twist)
             return
@@ -2451,6 +2464,7 @@ class GmCommNode(Node):
         self.reverse_trim_settle_ticks = 0
         self.reverse_trim_active = False
         self.reverse_trim_ok_count = 0
+        self.reverse_trim_odom_target_yaw = 0.0
         self.reverse_trim_stall_yaw = None
         self.reverse_trim_stall_ticks = 0
         self.reverse_trim_boost = 0.0

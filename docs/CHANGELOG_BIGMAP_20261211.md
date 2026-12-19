@@ -699,6 +699,19 @@ ssh -t wheeltec@192.168.5.200 "/home/wheeltec/run_gm_logged.sh"
       - 车端 `my_app` 1.25 s 编译完成，Docker `ros2` 静态校验通过（`DOCKER_STATIC_VERIFY_V298_OK`，`src`/`build`/`install` MD5 全一致，`param_mini_mec.yaml` 与 BT XML 零改动），已 `sync` 落盘，双黄金备份完好。
     - **快速回滚至 `v2.9.5`**：
       `cp -a /home/wheeltec/backup_gm_comm_node_20261218_v295.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && /home/wheeltec/build_my_app.sh && sync`
+  - **2026-12-19 11:25 `v2.9.9` 阶段 3a 收尾精摆直切为“AMCL 定目标 + odom_yaw 高频闭环”（Tag `v2.9.9-bigmap-odom-final-trim`）**：
+    - **实车日志根因（`v2.9.8` 12 趟实测 [gm_20261219_103332.log](file:///home/kekeke/桌面/大图小车/车端日志同步/recommended/gm_20261219_103332.log) + [nav2_20261219_103316.log](file:///home/kekeke/桌面/大图小车/车端日志同步/recommended/nav2_20261219_103316.log)）**：
+      - 12/12 趟全部一次成功（`0` 次 `Goal failed`/`激光脱困`/`Failed to make progress`/`丢帧`），终态偏角均值压至 `1.41°`（较 `v2.9.5` `3.0°` 减半），但 7/8 次 `long_trim` 后触发了二次 `final_trim`，原地搓胎把终态距离从 `0.9 cm` 蹭大到 `3.9~6.2 cm`；
+      - **对称方向 100% 实锤**：6 趟 `final_trim #1` 逆时针旋转后 `long_trim` 结束 AMCL 均跳报 `-7.8° ~ -11.1°`，而唯一顺时针旋转的第 4 趟跳报 `+11.2°`——根因并非 `long_trim` 拧偏，而是 **`final_trim` 直接拿有 `update_min_a=3.4°` 门槛和 `0.2~0.3 s` 滞后的 AMCL `map_yaw` 做 20 Hz 旋转闭环**，导致原地早转过头 `8°~11°` 却未刷新，直到 `long_trim` 前移触发雷达匹配才显形并引发二次强转搓胎。
+    - **本次精准改动（100% 保持 `v2.9.5` 的 Nav2/MPPI 行驶参数 `f472e8d9` 与安全行为树 `197117f9` 零改动，车端前置备份 `/home/wheeltec/backup_gm_comm_node_20261219_v298.py` `54e8a9bb`，仅改 [gm_comm_node.py](file:///home/kekeke/桌面/Git-ROS/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py)，新 MD5：`99a4bf17ce6159a0d65fefbed714f725`）**：
+      - 阶段 3a `final_trim` 对齐阶段 1 `align` 的双频架构：起步静置后仅读取一次收敛的 AMCL 偏差换算为 `reverse_trim_odom_target_yaw = wrap(odom[2] + map_yaw_err)`，20 Hz 旋转闭环全程跟踪连续无滞后的 EKF `odom[2]`（0.6 s 内 IMU 漂移仅 `~0.03°`），彻底免疫 AMCL `update_min_a=3.4°` 冻结滞后；
+      - 适度柔化 `final_trim` 角速度（增益 `2.0→1.8`，破静摩擦步进 `0.24→0.36 rad/s`，转开 `>=0.7°` 立刻清零防过冲），同时在完成日志同时打印 `odom` 与 `AMCL` 残余角便于复盘；
+      - 完整保留 `v2.9.8` 纯直进四轮同步 `long_trim`（`wz=0.0`、`0.054 m/s`）、非循环二次摆直兜底及阶段 1 破静摩擦提速。
+    - **验证结果**：
+      - 本地 `test_v299_suite.py` **11/11 全通**（新增 `test_11` 复现 `AMCL` 旋转期完全冻结 + `-32°` 累积 `odom` 漂移 + 电机滞后/静摩擦场景：正反偏差均收敛至 `<=1.8°` 且 `<=1.0 cm`，0 过冲、未触发二次摆直）；
+      - 车端 `my_app` 1.12 s 编译完成，Docker `ros2` 静态校验通过（`DOCKER_STATIC_VERIFY_V299_OK`，`src`/`build`/`install` MD5 全一致，`ZERO_ROS_NODES_RUNNING`），已 `sync` 落盘，双黄金备份完好。
+    - **快速回滚至 `v2.9.8`**：
+      `cp -a /home/wheeltec/backup_gm_comm_node_20261219_v298.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && /home/wheeltec/build_my_app.sh && sync`
 
 ---
 

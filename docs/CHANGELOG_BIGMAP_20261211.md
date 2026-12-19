@@ -712,6 +712,26 @@ ssh -t wheeltec@192.168.5.200 "/home/wheeltec/run_gm_logged.sh"
       - 车端 `my_app` 1.12 s 编译完成，Docker `ros2` 静态校验通过（`DOCKER_STATIC_VERIFY_V299_OK`，`src`/`build`/`install` MD5 全一致，`ZERO_ROS_NODES_RUNNING`），已 `sync` 落盘，双黄金备份完好。
     - **快速回滚至 `v2.9.8`**：
       `cp -a /home/wheeltec/backup_gm_comm_node_20261219_v298.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && /home/wheeltec/build_my_app.sh && sync`
+  - **2026-12-19 14:40 `v2.9.10` 彻底打破 STM32 电机积分残留连环互窜（单次收尾不连切 + 倒车末端 16 cm 拉直）（Tag `v2.9.10-bigmap-no-stm32-pi-pingpong`）**：
+    - **36 趟实车日志终极根因实锤（含 `v2.9.9` 12 趟 [gm_20261219_112438.log](file:///home/kekeke/桌面/大图小车/车端日志同步/recommended/gm_20261219_112438.log) + [nav2_20261219_112316.log](file:///home/kekeke/桌面/大图小车/车端日志同步/recommended/nav2_20261219_112316.log)）**：
+      - `v2.9.9` 路上 12/12 趟全成（含 2 趟青山村，第 12 趟 `26.0 s / 2.5 cm / -1.5°`），`0` 次 `Goal failed` / `Failed to make progress` / 丢帧；
+      - 但 36 趟跨版本对比 100% 锁定了 STM32 下位机 `Incremental_PI` 四轮积分残留效应：
+        1. `reverse` 结束后跳过 `T1` 的 **6/6 趟**：**`0/6` 触发 `long_trim`**，全部直接稳停 `0.4~2.5 cm / 0.7°~1.8°`；
+        2. 紧接跑 `T1` 的 **30 趟**：**26/30 (87%)** 被残留倒车积分拖深 `-1.7~-4.2 cm`；
+        3. `T1` 后紧接纯直进 `long_trim`（`wz=0`）：**10/10 (100%)** `odom` 自身朝 `T1` 同向猛甩 `5°~18°`（肉眼“单轮先动把车拧歪”）；
+        4. `long_trim` 后紧接 `T2`：**8/8 (100%)** 在石桥村/基站/青山村全被残留前进积分硬拖前 `+3.0~+7.2 cm`（终态距离均值放大到 `5.09 cm`）。
+    - **本次单变量精准改动（严格控制变量：`ekf.yaml` 保持 `10 Hz`、`param_mini_mec.yaml` `f472e8d9` 与安全 BT XML `197117f9` 零改动；车端前置备份 `/home/wheeltec/backup_gm_comm_node_20261219_v299.py` `99a4bf17`；仅改 [gm_comm_node.py](file:///home/kekeke/桌面/Git-ROS/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py)，新 MD5：`10f6189acf32beec75c7fce36450a538`）**：
+      1. **延长阶段 2 倒车末端纯拉直段**：`REVERSE_STRAIGHT_DIST: 0.12 → 0.16 m`（+33%），在倒车低速期先把车头顺直再停，大幅减少到点原地旋转需求；
+      2. **打破 `T1 → long_trim → T2` 连环互窜，改为“停稳 `0.45 s` 后最多执行一次收尾动作”**：
+         - `REVERSE_FINAL_TRIM_START: 2.0° → 3.0°`、`TOL: 1.7° → 2.0°`、`TIMEOUT: 2.5 → 1.5 s`、限幅 `0.36 → 0.32 rad/s`（`0.22..0.32`）：仅 `|yaw| > 3.0°` 时走一次 `odom_yaw` 轻摆直后**直接结束**，绝不紧接 `long_trim`；
+         - `REVERSE_LONG_TRIM_START: 1.2 → 2.5 cm`：仅当跳过 `final_trim`（STM32 无旋转积分残留）且纵偏确实 `> 2.5 cm` 时做一次纯直进（`wz=0`）后**直接结束**，绝不紧接 `T2`；
+         - `|yaw| <= 3.0°` 且 `|err_along| <= 2.5 cm` 时 0 附加动作直接到位（单趟预计省 `4~5 s`）。
+      3. **阶段 1 复核门槛微调**：`REVERSE_RECHECK_MIN: 2.5° → 3.5°`，避免 180° 掉头刚停为 `2.7°~3.5°` 反方向微调撞上 STM32 旋转积分残留导致 `12 s` 摆正超时。
+    - **验证结果**：
+      - 本地 `test_v2910_suite.py` **6/6 全通**（含 Nav2/BT 逐字节不变校验、分支 A/B/C 严格互斥不连切、AMCL 冻结 + `-30°` `odom` 漂移抗过冲、`2.8°` 跳过复核与石桥村/青山村/基站端到端闭环）；
+      - 车端 `my_app` 1.28 s 编译完成，Docker `ros2` 静态校验通过（`DOCKER_STATIC_VERIFY_V2910_OK`，`ekf.yaml=10.0 Hz`、`src`/`build`/`install` MD5 全一致，`ZERO_ROS_NODES_RUNNING`），已 `sync` 落盘，双黄金备份完好。
+    - **快速回滚至 `v2.9.9`**：
+      `cp -a /home/wheeltec/backup_gm_comm_node_20261219_v299.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && /home/wheeltec/build_my_app.sh && sync`
 
 ---
 

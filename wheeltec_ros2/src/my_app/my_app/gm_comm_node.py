@@ -100,25 +100,25 @@ REVERSE_TRIGGER_RADIUS = 0.15
 SHIQIAO_APPROACH_YAW = math.pi / 2.0
 QINGSHAN_APPROACH_YAW = -math.pi / 2.0
 
-# v2.8.8 / v2.9.8 三段式 AMCL 闭环精倒车 + 自适应破静摩擦摆正 + 纯直进四轮同步微调（无固定偏移补丁）
-REVERSE_ALIGN_TOL = 0.044            # 阶段1摆正容差 (~2.5°)，配合自适应破静摩擦起转不卡滞不过冲，终态由阶段2/3压进 <=1.7°
+# v2.8.8 / v2.9.10 三段式 AMCL 闭环精倒车 + 杜绝 STM32 积分残留连环互窜（无固定偏移补丁）
+REVERSE_ALIGN_TOL = 0.044            # 阶段1摆正容差 (~2.5°)，配合自适应破静摩擦起转不卡滞不过冲
 REVERSE_ALIGN_SETTLE_TICKS = 5       # 停转后静置 0.25s (5×50ms) 等 AMCL 稳住再复核/取距
-REVERSE_RECHECK_MIN = 0.044          # 阶段1停稳后 AMCL 航向复核阈值 (~2.5°)
+REVERSE_RECHECK_MIN = 0.061          # v2.9.10: 2.5°->3.5° 避免180°掉头刚停立刻反方向微调撞上STM32旋转积分残留致12s超时
 REVERSE_RECHECK_MAX = 0.50           # AMCL 复核上限 (~28.6°)，防止异常跳变乱转
-REVERSE_STRAIGHT_DIST = 0.12         # 阶段2末端 12cm 将横向纠偏置零，专心锁死目标航向
+REVERSE_STRAIGHT_DIST = 0.16         # v2.9.10: 0.12->0.16m 延长倒车末端纯锁航向拉直段，倒车一次停正减少收尾原地转
 REVERSE_CRUISE_SPEED = 0.11          # 阶段2倒车巡航速度 (m/s)
 REVERSE_DECEL_DIST = 0.18            # 阶段2末端 18cm 连续比例减速，取代恒速硬刹
 REVERSE_BASE_CREEP_SPEED = 0.036     # 阶段2末端基础爬行速度 (m/s)，卡滞时按实测车速自适应抬升
-REVERSE_LONG_TRIM_BASE_SPEED = 0.054 # v2.9.8: 阶段3b纯直进起步速度 (m/s)，四轮同步破静摩擦且 wz=0 杜绝单侧锁死拧偏
+REVERSE_LONG_TRIM_BASE_SPEED = 0.054 # v2.9.8: 阶段3b纯直进起步速度 (m/s)，四轮同步破静摩擦且 wz=0
 REVERSE_MAX_CREEP_SPEED = 0.072      # 阶段2/3b自适应爬行速度上限 (m/s)
 REVERSE_BRAKE_LEAD_SEC = 0.22        # 速度自适应预测刹停时间常数 (s): s_stop = rem - v_meas * T_lag
 REVERSE_STOP_MARGIN = 0.004          # 预测刹停余量 (4mm)
-REVERSE_FINAL_TRIM_START = 0.035     # 阶段3a收尾精摆直触发阈值 (~2.0°)，<=2° 零耗时跳过
-REVERSE_FINAL_TRIM_TOL = 0.030       # 阶段3a收尾精摆直目标容差 (~1.7°)，匹配 0.22 rad/s 步进无过冲
+REVERSE_FINAL_TRIM_START = 0.052     # v2.9.10: 2.0°->3.0° 仅在真正明显偏斜(>3°)时才触发单次原地摆直，<=3° 零耗时直接到位
+REVERSE_FINAL_TRIM_TOL = 0.035       # v2.9.10: 1.7°->2.0° 匹配轻柔原地微摆直无过冲
 REVERSE_FINAL_TRIM_MAX_ERR = 0.35    # 阶段3a最大允许原地修角 (~20°)
-REVERSE_FINAL_TRIM_TIMEOUT = 2.5     # 阶段3a硬超时 (s)
+REVERSE_FINAL_TRIM_TIMEOUT = 1.5     # v2.9.10: 2.5->1.5s 限制原地旋转总时长，防止久搓胎蹭偏位置
 REVERSE_FINAL_TRIM_MIN_CLEAR = 0.04  # 阶段3a雷达侧/后最低安全净空 (4cm)
-REVERSE_LONG_TRIM_START = 0.012      # 阶段3b停稳后双向纵向微调触发阈值 (1.2cm)，<=1.2cm 零耗时直接结束
+REVERSE_LONG_TRIM_START = 0.025      # v2.9.10: 1.2->2.5cm 仅在未做原地旋转且纵偏确实 >2.5cm 时才做单次纯直进修距
 REVERSE_LONG_TRIM_TOL = 0.004        # 阶段3b双向纵向微调目标容差 (4mm)
 REVERSE_LONG_TRIM_MAX_ERR = 0.08     # 阶段3b最大允许修距 (8cm)，防 AMCL 异常跳变
 REVERSE_LONG_TRIM_TIMEOUT = 1.8      # 阶段3b双向纵向微调硬超时 (s)
@@ -1921,12 +1921,12 @@ class GmCommNode(Node):
             self.cmd_vel_pub.publish(twist)
             return
 
-        # -------- 阶段 3a：到点后原地收尾精摆直（仅偏角 >2° 且雷达安全时，AMCL 定目标 + odom_yaw 高频闭环轻调至 <=1.7°） --------
+        # -------- 阶段 3a：到点后单次收尾判定（停稳 0.45s 后二选一，绝不 T1->long_trim->T2 连切触发 STM32 积分残留互窜） --------
         if self.reverse_phase == 'final_trim':
             if not self.reverse_trim_active:
                 self.reverse_trim_settle_ticks += 1
                 self.cmd_vel_pub.publish(twist)
-                if self.reverse_trim_settle_ticks < 4:
+                if self.reverse_trim_settle_ticks < 9:
                     return
                 map_now = self.get_current_pose()
                 if map_now is None or self.reverse_approach_yaw is None:
@@ -1937,12 +1937,9 @@ class GmCommNode(Node):
                     math.cos(ay - map_now[2]))
                 if (abs(map_yaw_err) <= REVERSE_FINAL_TRIM_START or
                         abs(map_yaw_err) > REVERSE_FINAL_TRIM_MAX_ERR):
-                    if self.reverse_post_long_trimmed:
-                        self._complete_reverse_arrival()
-                    else:
-                        self._enter_long_trim()
-                        # 已静置 4 ticks，缩短 3b 初始静置等待
-                        self.reverse_long_settle_ticks = 4
+                    # 未做原地旋转（STM32 无旋转积分残留）：仅在纵偏确实 >2.5cm 时才做单次纯直进微调，否则 0 耗时直接到位
+                    self._enter_long_trim()
+                    self.reverse_long_settle_ticks = 5
                     return
                 side_clear = min(self.rear_min_clearance, self.left_min_clearance,
                                  self.right_min_clearance)
@@ -1952,8 +1949,7 @@ class GmCommNode(Node):
                         f"(<{REVERSE_FINAL_TRIM_MIN_CLEAR:.2f}m)，保持安全停位")
                     self._complete_reverse_arrival()
                     return
-                # v2.9.9: 起步用 AMCL 偏差换算一次 odom 目标角，旋转全程走连续无滞后的 odom_yaw 闭环，
-                # 彻底杜绝 AMCL update_min_a=3.4° 滞后导致原地转过头 8°~11° 及反复搓胎蹭偏距离
+                # 起步用 AMCL 偏差换算一次 odom 目标角，旋转全程走连续无滞后的 odom_yaw 闭环
                 self.reverse_trim_odom_target_yaw = math.atan2(
                     math.sin(odom[2] + map_yaw_err),
                     math.cos(odom[2] + map_yaw_err))
@@ -1963,9 +1959,8 @@ class GmCommNode(Node):
                 self.reverse_trim_stall_yaw = None
                 self.reverse_trim_stall_ticks = 0
                 self.reverse_trim_boost = 0.0
-                tag = "微移后二次" if self.reverse_post_long_trimmed else "到点"
                 self.get_logger().info(
-                    f"启动{tag}收尾精摆直：AMCL航向偏差={math.degrees(map_yaw_err):+.1f}deg "
+                    f"启动到点单次收尾精摆直：AMCL航向偏差={math.degrees(map_yaw_err):+.1f}deg "
                     f"(odom目标角={math.degrees(self.reverse_trim_odom_target_yaw):.1f}deg)")
                 return
 
@@ -1998,14 +1993,11 @@ class GmCommNode(Node):
                             math.sin(ay - map_now[2]),
                             math.cos(ay - map_now[2]))
                         amcl_str = f" AMCL={math.degrees(amcl_err):+.1f}deg"
-                    tag = "微移后二次" if self.reverse_post_long_trimmed else ""
                     self.get_logger().info(
-                        f"{tag}收尾精摆直完成，残余航向偏差={math.degrees(odom_yaw_err):+.1f}deg"
+                        f"到点单次收尾精摆直完成，残余航向偏差={math.degrees(odom_yaw_err):+.1f}deg"
                         f"{amcl_str}，用时={self.reverse_trim_elapsed:.1f}s")
-                    if self.reverse_post_long_trimmed:
-                        self._complete_reverse_arrival()
-                    else:
-                        self._enter_long_trim()
+                    # v2.9.10: 摆直完成直接结束，绝不紧接启动 long_trim（杜绝 STM32 旋转积分残留引发单轮先动甩偏 6°~17°）
+                    self._complete_reverse_arrival()
                 return
             self.reverse_trim_ok_count = 0
             if self.reverse_trim_stall_yaw is None:
@@ -2022,10 +2014,10 @@ class GmCommNode(Node):
                 else:
                     self.reverse_trim_stall_ticks += 1
                     if self.reverse_trim_stall_ticks >= 5:
-                        self.reverse_trim_boost = min(0.12, self.reverse_trim_boost + 0.04)
+                        self.reverse_trim_boost = min(0.10, self.reverse_trim_boost + 0.04)
                         self.reverse_trim_stall_ticks = 0
-            raw_w = max(-0.36, min(0.36, 1.8 * odom_yaw_err))
-            min_trim_w = min(0.36, 0.24 + self.reverse_trim_boost)
+            raw_w = max(-0.32, min(0.32, 1.8 * odom_yaw_err))
+            min_trim_w = min(0.32, 0.22 + self.reverse_trim_boost)
             if abs(raw_w) < min_trim_w:
                 raw_w = math.copysign(min_trim_w, odom_yaw_err)
             twist.angular.z = raw_w
@@ -2098,30 +2090,7 @@ class GmCommNode(Node):
                 self.reverse_long_done_ticks += 1
                 self.cmd_vel_pub.publish(twist)
                 if self.reverse_long_done_ticks >= 4:
-                    # v2.9.8: 纯直进停稳后复核航向，仅在地面不平等偶然因素导致偏角 >2° 且净空安全时补一次原地微摆直（最多1次，不循环）
-                    map_after = self.get_current_pose()
-                    if (not self.reverse_post_long_trimmed and
-                            map_after is not None and
-                            self.reverse_approach_yaw is not None):
-                        yaw_err_after = math.atan2(
-                            math.sin(ay - map_after[2]),
-                            math.cos(ay - map_after[2]))
-                        side_clear = min(
-                            self.rear_min_clearance,
-                            self.left_min_clearance,
-                            self.right_min_clearance)
-                        if (REVERSE_FINAL_TRIM_START < abs(yaw_err_after) <= REVERSE_FINAL_TRIM_MAX_ERR and
-                                (not scan_fresh or side_clear >= REVERSE_FINAL_TRIM_MIN_CLEAR)):
-                            self.reverse_post_long_trimmed = True
-                            self.reverse_phase = 'final_trim'
-                            self.reverse_trim_elapsed = 0.0
-                            self.reverse_trim_settle_ticks = 4
-                            self.reverse_trim_active = False
-                            self.reverse_trim_ok_count = 0
-                            self.reverse_trim_stall_yaw = None
-                            self.reverse_trim_stall_ticks = 0
-                            self.reverse_trim_boost = 0.0
-                            return
+                    # v2.9.10: 纯直进微调完成直接结束，绝不紧接二次旋转（杜绝 STM32 前进积分残留把车往前硬拖 3~7cm）
                     self._complete_reverse_arrival()
                 return
 

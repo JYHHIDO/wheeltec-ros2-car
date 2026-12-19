@@ -686,6 +686,19 @@ ssh -t wheeltec@192.168.5.200 "/home/wheeltec/run_gm_logged.sh"
         - `param_mini_mec.yaml`：`f472e8d98b13e88e567a42f208f9eb3b`（`wz_std=0.25`、`time_steps=24`、`angular_dist_threshold=0.42`、默认 `reset_period=1.0`、`progress_checker=0.25/8.0`）
         - `navigate_to_pose_safe_no_local_clear.xml`：`197117f90ed627f35f9c8a588b90ad6c`
       - 已完成 Docker `ros2` 全量静态校验（`DOCKER_STATIC_VERIFY_ROLLBACK_V295_OK`，`ZERO_ROS_NODES_RUNNING`）及 `sync` 刷盘。
+  - **2026-12-19 10:25 `v2.9.8` 纵向微调纯直进四轮同步破静摩擦 + 原地摆正防卡滞提速（Tag `v2.9.8-bigmap-straight-long-trim-and-fast-align`）**：
+    - **实车日志根因（`v2.9.5` 12 趟连续实测 [gm_20261219_095329.log](file:///home/kekeke/桌面/大图小车/车端日志同步/recommended/gm_20261219_095329.log) + [nav2_20261219_095319.log](file:///home/kekeke/桌面/大图小车/车端日志同步/recommended/nav2_20261219_095319.log)）**：
+      - 12/12 趟全成，距离均误 `1.15 cm`（`0.3~1.8 cm`），0 次丢帧、0 次 `Failed to make progress`；
+      - **“单轮先动把车头拧歪”100% 实锤**：未触发阶段 3b `long_trim` 的 4 趟终态航向极正（`-0.5°/-0.7°/-1.0°/-0.1°`），而触发 `long_trim` 的 8 趟（8/8）全部被扭歪 `4.5°~8.2°`（留偏 `3.1°~6.0°`）。根因系 `long_trim` 同时发 `vx=0.036 m/s` 与 `wz=±0.18 rad/s`，经 `mini_mec` 麦轮逆解算（`L≈0.175 m`）后一侧轮速达 `0.068 m/s` 立即起转、另一侧仅 `0.004 m/s` 掉进电机死区锁死，造成单侧/单角轮先动并原地拧偏，且起步前 `0.7~1.0 s` 憋在静摩擦中白耗时间。
+    - **本次精准改动（100% 保持 `v2.9.5` 的 Nav2/MPPI 行驶参数 `param_mini_mec.yaml` `f472e8d9` 与安全行为树 `navigate_to_pose_safe_no_local_clear.xml` `197117f9` 零改动，仅改 [gm_comm_node.py](file:///home/kekeke/桌面/Git-ROS/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py)，新 MD5：`54e8a9bb59656e78ea7a1ad6b0c11820`）**：
+      1. **阶段 3b `long_trim` 彻底解耦直进与转向**：固定 **`twist.angular.z = 0.0`**（四轮等速纯直线推进，零差速拧偏），新增 `REVERSE_LONG_TRIM_BASE_SPEED = 0.054 m/s` 四轮同步破静摩擦起步（上限仍为 `0.072 m/s`，保留 `0.22 s` 速度自适应预测刹停、全部激光/地图防撞与卡滞油门抬升），单次微进由 `1.4~1.8 s` 提速至约 `0.5~0.9 s`；
+      2. **微移后单次非循环航向兜底复核**：纯直进停稳 `0.20 s` 后自动核查 AMCL 偏角——`<=2.0°` 零耗时直接结束；仅在地面不平等偶发因素导致 `2.0° < |err| <= 20°` 且侧/后净空 `>=4 cm` 时触发最多 1 次原地 `final_trim` 精摆直（`reverse_post_long_trimmed=True` 严格防循环）；
+      3. **阶段 1 `align` & 阶段 3a `final_trim` 复用实车验证的自适应破静摩擦角速度抬升**：每 `0.25 s` 实测 `odom` 转角 `<0.7°` 步进 `+0.04 rad/s`（`align` `0.26→0.46`，`final_trim` `0.25→0.40`），一旦转开立刻清零防过冲，提速 `~1.5~2 s` 并杜绝 `12 s` 摆正超时。
+    - **验证结果**：
+      - 本地 `test_v298_suite.py` **10/10 全通**（含 Nav2 文件逐字节不变校验、四轮等速 `wz=0` 同步校验、一阶电机滞后+静摩擦+滑行刹停仿真、非循环二次摆直与激光保护、摆正破静摩擦提速及石桥村/基站端到端闭环）；
+      - 车端 `my_app` 1.25 s 编译完成，Docker `ros2` 静态校验通过（`DOCKER_STATIC_VERIFY_V298_OK`，`src`/`build`/`install` MD5 全一致，`param_mini_mec.yaml` 与 BT XML 零改动），已 `sync` 落盘，双黄金备份完好。
+    - **快速回滚至 `v2.9.5`**：
+      `cp -a /home/wheeltec/backup_gm_comm_node_20261218_v295.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && /home/wheeltec/build_my_app.sh && sync`
 
 ---
 

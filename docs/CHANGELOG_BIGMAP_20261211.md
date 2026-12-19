@@ -759,6 +759,23 @@ ssh -t wheeltec@192.168.5.200 "/home/wheeltec/run_gm_logged.sh"
       - 车端前置备份 `/home/wheeltec/backup_gm_comm_node_20261219_v2911.py`（`10f6189a`）与 `/home/wheeltec/backup_param_mini_mec_20261219_v2911.yaml`（`f472e8d9`）；`my_app` 1.26 s 编译完成，Docker `ros2` 静态校验通过（`DOCKER_STATIC_VERIFY_V2912_OK`，全程零动轮，`src`/`build`/`install` MD5 全一致），已 `sync` 落盘，双黄金备份完好。
     - **快速回滚至 `v2.9.11`**：
       `cp -a /home/wheeltec/backup_gm_comm_node_20261219_v2911.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && cp -a /home/wheeltec/backup_param_mini_mec_20261219_v2911.yaml /home/wheeltec/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml && /home/wheeltec/build_my_app.sh && sync`
+  - **2026-12-19 16:10 `v2.9.13` 消除行驶“一卡一卡”顿挫感（方案 1 + 方案 2 联合调优 + 桌面一键启停配套脚本）（Tag `v2.9.13-bigmap-smooth-10hz-mppi`）**：
+    - **前置实车基线（`v2.9.12` 6 趟实测 [gm_20261219_155138.log](file:///home/kekeke/桌面/大图小车/车端日志同步/recommended/gm_20261219_155138.log) + [nav2_20261219_155126.log](file:///home/kekeke/桌面/大图小车/车端日志同步/recommended/nav2_20261219_155126.log)）**：
+      - 6/6 趟全成，`TF Extrapolation Error = 0`、`Control loop missed = 0`，停位精度极佳（石桥村 `1.4 cm / -0.7°`、`1.7 cm / +1.2°`、`0.1 cm / -0.3°`，平均偏角 `1.13°`，`T1` 2.0 s/0.36 放宽成功把趟 4 `-4.7°` 压回 `-1.4°`）；
+      - 但行驶中 6 趟共报 `10` 次 `Optimizer fail`（6 次 `Running wait` + 5 次 `Running backup`），叠加 `RotationShimController` `24°` 紧门槛造成明显“走两步刹停再走”顿挫；另趟 4 在基站预瞄外 `7 cm` 处因 `xy_goal_tolerance: 0.06` 干等 `38 s`。
+    - **本次仅改 [param_mini_mec.yaml](file:///home/kekeke/桌面/Git-ROS/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml)（新 MD5：`6257f88e78fa8dabdcf73b362ff8eb81`，软链直通 `install/`；`gm_comm_node.py` `0d7abac6`、`ekf.yaml` `7530e494`、安全 BT `197117f9`、MPPI `wz_std=0.25` / `vx_max=0.17` / `ax_max=0.50` / `repulsion_weight=5.0` / `critical_weight=50.0` 全部零改动）**：
+      1. `controller_frequency: 8.0 → 10.0 Hz` + `model_dt: 0.125 → 0.10`（`time_steps` 维持 `24`，前瞻从 `3.0 s` 缩至更贴合 2.5 m 小图的 `2.4 s`，控制更跟手且 `wz_std=0.25` 下每步角噪声更小）；
+      2. `failure_tolerance: 0.3 → 0.8 s` + `retry_attempt_limit: 1 → 3`（经核验 Humble `libmppi_controller.so` 原生支持），过桥激光微抖时当场多重采样，不再 0.3 s 立刻粗暴 Abort 急停；
+      3. `ObstaclesCritic.collision_margin_distance: 0.06 → 0.045 m`（给 52 cm 斜桥双侧多让出 3 cm 净空，仍高于早期 3 cm 且保留 `critical_weight=50.0`）；
+      4. `RotationShimController.angular_dist_threshold: 0.42 (24°) → 0.65 (37°)`，消除弯道/桥口 1 Hz 重规划频繁触发原地刹停扭头；
+      5. `general_goal_checker.xy_goal_tolerance: 0.06 → 0.08`，兼顾青山村居中与基站 `7 cm` 防憋 38 s。
+    - **桌面配套脚本**：
+      - [一键启动小车导航与上线.sh](file:///home/kekeke/桌面/一键启动小车导航与上线.sh)（测连通 → 清残留 → 双标签启动 Nav2 与 GM 上线 + 退出自动同步日志）；
+      - [一键清理小车进程.sh](file:///home/kekeke/桌面/一键清理小车进程.sh)（一键执行车端 `/home/wheeltec/clean_ros.sh` + 顺手拉取最新日志）。
+    - **车端备份与校验**：
+      - 前置备份 `/home/wheeltec/backup_param_mini_mec_20261219_v2912.yaml`（`75df1806`）；Docker `ros2` 静态校验通过（`DOCKER_STATIC_VERIFY_V2913_OK`，全程零动轮，`src`/`install` MD5 一致），已 `sync` 落盘，双黄金备份完好。
+    - **快速回滚至 `v2.9.12`**：
+      `cp -a /home/wheeltec/backup_param_mini_mec_20261219_v2912.yaml /home/wheeltec/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml && sync`
 
 ---
 

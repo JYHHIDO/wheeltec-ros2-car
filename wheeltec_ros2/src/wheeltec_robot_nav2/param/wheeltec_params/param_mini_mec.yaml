@@ -87,12 +87,12 @@ bt_navigator_rclcpp_node:
 controller_server:
   ros__parameters:
     use_sim_time: False
-    controller_frequency: 8.0            #10.0->8.0 留足 125ms 单帧算力裕量，消除树莓派掉频
+    controller_frequency: 10.0           #v2.9.13: 8.0->10.0 配合Pi5充裕算力与model_dt=0.10，前瞻缩至2.4s更适配2.5m小图、控制更跟手
     # min_x_velocity_threshold: 0.001      #最小 x 速度阈值
     # min_y_velocity_threshold: 0.5        #最小 y 速度阈值
     # min_theta_velocity_threshold: 0.001  #最小速度阈值
     odom_topic: /odom_combined
-    failure_tolerance: 0.3 #故障容忍度：被调用的控制器插件可以失败的最大持续时间(S)，设置为0表示禁用
+    failure_tolerance: 0.8 #v2.9.13: 0.3->0.8 容忍过桥偶发短暂重采样，避免激光微抖0.3s立刻急停触发Wait/BackUp一卡一卡
     progress_checker_plugin: "progress_checker" #进度检查器，用于检查机器人进度的进度检查器插件的映射名称
     goal_checker_plugins: ["general_goal_checker"] # "precise_goal_checker" #目标检查器
     controller_plugins: ["FollowPath"]    #控制器插件
@@ -111,22 +111,23 @@ controller_server:
     general_goal_checker: #目标检查器
       stateful: True
       plugin: "nav2_controller::SimpleGoalChecker"
-      xy_goal_tolerance: 0.06    #v2.9.12: 0.12->0.06 预瞄点均在开阔区，收紧到6cm杜绝Nav2偏离中轴10cm提前交卷（居中仍由gm_comm_node早接管）
+      xy_goal_tolerance: 0.08    #v2.9.13: 0.06->0.08 兼顾青山村居中收敛与基站7cm防憋38s（居中仍由gm_comm_node早接管）
       yaw_goal_tolerance: 0.20    #0.12->0.20(~11.5deg) 放宽末端航向容差，减少死角微调
     # DWB parameters
     FollowPath: 
       plugin: "nav2_rotation_shim_controller::RotationShimController" #旋转控制器
       primary_controller: "nav2_mppi_controller::MPPIController" #MPPI控制器
-      angular_dist_threshold: 0.42  #v2.9.2: 0.50->0.42(~24°)，出村/拐弯先原地对准居中路径再加速，减少斜切过冲贴栏杆
+      angular_dist_threshold: 0.65  #v2.9.13: 0.42(24°)->0.65(37°)，消除弯道/桥口1Hz重规划触发刹停原地扭头再加速的顿挫感
       forward_sampling_distance: 0.35
       rotate_to_heading_angular_vel: 1.3 #v2.9.0: 1.8->1.3 适配装车斗后更大转动惯量，减少原地急甩尾扫障碍
       max_angular_accel: 2.2 #v2.9.0: 3.5->2.2 柔化角加减速，抑制过弯外甩与车头抖动
       simulate_ahead_time: 0.5 #v2.6: 1.0->0.5 缩短原地旋转前瞻，进村末端转向更干脆
       rotate_to_goal_heading: True
     
-      time_steps: 24    #候选轨迹中的时间步长（点）数（缩短前瞻并降低树莓派算力负担）
-      model_dt: 0.125  #必须 >= 1/controller_frequency (1/8.0=0.125s)
-      batch_size: 800   #8Hz 下恢复 800 采样数，提升路径与避障规划稳定性
+      time_steps: 24    #候选轨迹中的时间步长（点）数（10Hz*0.10s=2.4s前瞻，更贴合2.5m小场地减少桥面误判全碰撞）
+      model_dt: 0.10   #v2.9.13: 0.125->0.10 严格匹配 1/controller_frequency (1/10.0=0.10s)
+      batch_size: 800   #10Hz 下保持 800 采样数，Pi5 4核算力充裕
+      retry_attempt_limit: 3 #v2.9.13: 默认1->3 单帧全碰撞时当场多重采样2次再判失败，显著压降Optimizer fail顿挫
       vx_std: 0.15      #Vx 的抽样标准差
       vy_std: 0.03      #与原厂 DiffDrive 一致（DiffDrive 模型不使用 vy）
       wz_std: 0.25      #Wz（角速度）的抽样标准差
@@ -176,7 +177,7 @@ controller_server:
         critical_weight: 50.0 #v2.6: 30.0->50.0 强化临界避障惩罚，拒绝蹭白色栅栏底座
         consider_footprint: true #是否使用点成本（如果机器人是圆形的或者计算能力低）或计算 SE2 足迹成本
         collision_cost: 10000.0 #应用于轨迹中真实碰撞的成本。
-        collision_margin_distance: 0.06 #v2.6: 0.03->0.06 留足6cm裕量覆盖白色栅栏底部支架（低于雷达平面）
+        collision_margin_distance: 0.045 #v2.9.13: 0.06->0.045 双侧给52cm斜桥让出3cm净空减少Optimizer fail，仍高于早期3cm且保留critical_weight=50
         near_goal_distance: 0.15 #v2.5: 0.28->0.15 避免在0.24m围栏外侧误放松避障
         cost_scaling_factor: 8.0
         inflation_radius: 0.25   #与 local_costmap 膨胀层保持一致

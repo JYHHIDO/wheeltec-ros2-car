@@ -744,6 +744,21 @@ ssh -t wheeltec@192.168.5.200 "/home/wheeltec/run_gm_logged.sh"
       - Docker `ros2` 静态校验通过（`DOCKER_STATIC_VERIFY_V2911_OK`，`src`/`install` MD5 一致，`ZERO_ROS_NODES_RUNNING`），已 `sync` 落盘，双黄金备份完好。
     - **快速回滚至 `v2.9.10`（10 Hz EKF）**：
       `cp -a /home/wheeltec/backup_ekf_20261219_v2910.yaml /home/wheeltec/wheeltec_ros2/src/turn_on_wheeltec_robot/config/ekf.yaml && sync`
+  - **2026-12-19 15:42 `v2.9.12` 三项精准收尾打磨：村落开阔广场居中早接管 + 单次 `T1` 破静摩擦裕量 + 预瞄 `xy_goal_tolerance` 收紧（Tag `v2.9.12-bigmap-docking-polish`）**：
+    - **前置实车基线（`v2.9.11` EKF 20 Hz 6 趟实测 [gm_20261219_151442.log](file:///home/kekeke/桌面/大图小车/车端日志同步/recommended/gm_20261219_151442.log) + [nav2_20261219_151431.log](file:///home/kekeke/桌面/大图小车/车端日志同步/recommended/nav2_20261219_151431.log)）**：
+      - **`TF Extrapolation Error` 从 `43~48` 次彻底清零至 `0` 次**，`Control loop missed = 0`、`Goal failed = 0`，6/6 趟全成（全部停在 `1.4~3.1 cm`，均值 `2.17 cm`，5/6 趟纵向 `0.3~0.8 cm`，正常趟次 `29.0~33.1 s`），0 摆正超时 / 0 复核 / 0 `long_trim` 拧偏；
+      - 同时暴露出 3 处与 EKF 无关的可轻松收尾小瑕疵：(a) 趟 1 在 21 s 已正中对准石桥村中轴（横偏仅 `1.7 cm`），但停在预瞄点外 `14 cm`（仅比 `12 cm` 门限多 `2 cm`）干等 `50 s`；(b) 趟 2/4/5 单次 `T1` 在 `0.32 rad/s` 上限 + `1.5 s` 超时下破静摩擦偏慢，残余偏角 `2.7°~3.2°`；(c) 之前 `v2.9.10` 趟 5 青山村因 `xy_goal_tolerance: 0.12` 导致 Nav2 在偏离中轴 `10.4 cm` 处提前交卷，最终横偏 `-7.6 cm`。
+    - **本次改动（`ekf.yaml` `7530e494`、安全 BT `197117f9`、MPPI 全部采样/步长/速度/避障权重、底盘雷达屏蔽 `aaf854b7` 全部零改动）**：
+      1. **[gm_comm_node.py](file:///home/kekeke/桌面/Git-ROS/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py)（新 MD5：`0d7abac65b9bf90da2ec88a8c4c96bfe`）**：
+         - **村落开阔广场居中早接管**：当目标为石桥村/青山村且**已正中对准中轴（`|x - gx| <= 2.5 cm`）**、位于**预瞄点外侧开阔广场（`(y - gy) * sin(ay) >= 0` 且距终点 `<= 56 cm`）**时，早接管半径从 `0.12 m` 放宽至 **`0.16 m`**；若进入更深村内或偏离中轴（`> 2.5 cm`），仍严格保持 `0.12 m` 不放宽，基站 P 走廊接管不变；
+         - **单次 `T1`（`final_trim`）破静摩擦裕量**：角速度区间 `0.22..0.32 → 0.24..0.36 rad/s`（自适应步进上限 `0.10 → 0.12`）、超时 `1.5 → 2.0 s`，依然严格遵守 `v2.9.10` 单次收尾不连切 `long_trim` 原则。
+      2. **[param_mini_mec.yaml](file:///home/kekeke/桌面/Git-ROS/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml)（新 MD5：`75df1806b688f70c8179f168655c5527`）**：
+         - 仅将 `controller_server.general_goal_checker.xy_goal_tolerance` 从 `0.12 → 0.06`（所有预瞄点均在开阔区；居中时仍由 `gm_comm_node` 早接管，偏离中轴时迫使 Nav2 继续向中轴收敛至 `<= 6 cm`，杜绝青山村/基站偏离 `7~10 cm` 提前交卷）。
+    - **验证与落盘**：
+      - 本地 `test_v2912_suite.py` **7/7 全通**（覆盖石桥村趟 1 `14 cm` 复现、青山村开阔广场 `14 cm` 接管、深村内不放宽保护、偏心 `4 cm / 10.4 cm` 拒绝早接管、基站 P `14 cm` 不放宽、高静摩擦 `0.33 rad/s` 下 `T1` 破静摩擦收敛且零连切、纯直进 `long_trim` 与三点端到端闭环）；
+      - 车端前置备份 `/home/wheeltec/backup_gm_comm_node_20261219_v2911.py`（`10f6189a`）与 `/home/wheeltec/backup_param_mini_mec_20261219_v2911.yaml`（`f472e8d9`）；`my_app` 1.26 s 编译完成，Docker `ros2` 静态校验通过（`DOCKER_STATIC_VERIFY_V2912_OK`，全程零动轮，`src`/`build`/`install` MD5 全一致），已 `sync` 落盘，双黄金备份完好。
+    - **快速回滚至 `v2.9.11`**：
+      `cp -a /home/wheeltec/backup_gm_comm_node_20261219_v2911.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && cp -a /home/wheeltec/backup_param_mini_mec_20261219_v2911.yaml /home/wheeltec/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml && /home/wheeltec/build_my_app.sh && sync`
 
 ---
 

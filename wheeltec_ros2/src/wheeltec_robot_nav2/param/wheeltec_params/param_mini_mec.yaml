@@ -111,7 +111,7 @@ controller_server:
     general_goal_checker: #目标检查器
       stateful: True
       plugin: "nav2_controller::SimpleGoalChecker"
-      xy_goal_tolerance: 0.12    #0.08->0.12 进框后干脆收敛，避免贴立柱死磕
+      xy_goal_tolerance: 0.06    #v2.9.12: 0.12->0.06 预瞄点均在开阔区，收紧到6cm杜绝Nav2偏离中轴10cm提前交卷（居中仍由gm_comm_node早接管）
       yaw_goal_tolerance: 0.20    #0.12->0.20(~11.5deg) 放宽末端航向容差，减少死角微调
     # DWB parameters
     FollowPath: 

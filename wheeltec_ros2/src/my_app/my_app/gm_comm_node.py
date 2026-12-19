@@ -116,7 +116,7 @@ REVERSE_STOP_MARGIN = 0.004          # 预测刹停余量 (4mm)
 REVERSE_FINAL_TRIM_START = 0.052     # v2.9.10: 2.0°->3.0° 仅在真正明显偏斜(>3°)时才触发单次原地摆直，<=3° 零耗时直接到位
 REVERSE_FINAL_TRIM_TOL = 0.035       # v2.9.10: 1.7°->2.0° 匹配轻柔原地微摆直无过冲
 REVERSE_FINAL_TRIM_MAX_ERR = 0.35    # 阶段3a最大允许原地修角 (~20°)
-REVERSE_FINAL_TRIM_TIMEOUT = 1.5     # v2.9.10: 2.5->1.5s 限制原地旋转总时长，防止久搓胎蹭偏位置
+REVERSE_FINAL_TRIM_TIMEOUT = 2.0     # v2.9.12: 1.5->2.0s 配合0.36rad/s上限，给带车斗单次破静摩擦留足裕量（绝不连切long_trim）
 REVERSE_FINAL_TRIM_MIN_CLEAR = 0.04  # 阶段3a雷达侧/后最低安全净空 (4cm)
 REVERSE_LONG_TRIM_START = 0.025      # v2.9.10: 1.2->2.5cm 仅在未做原地旋转且纵偏确实 >2.5cm 时才做单次纯直进修距
 REVERSE_LONG_TRIM_TOL = 0.004        # 阶段3b双向纵向微调目标容差 (4mm)
@@ -1561,11 +1561,23 @@ class GmCommNode(Node):
                 # 既杜绝偏右(<+0.03)蹭传送带，也杜绝从青山村(+y侧)返航在 y=+0.20~0.23m 过早接管导致横偏拉不回
                 # v2.9.4: 村落(石桥村/青山村)早接管中轴对正门限收紧 0.05->0.025m(2.5cm)，
                 # 避免从左侧斜桥进村刚到 gx-4.7cm 就过早接管导致初始横偏 5~6cm、倒车歪斜贴障
+                # v2.9.12: 村落已正中对准中轴(|x-gx|<=2.5cm)且在预瞄点外侧开阔广场(距终<=56cm)时，
+                # 早接管半径放宽 0.12->0.16m，杜绝停在距预瞄14cm外干等50s（更深村内仍保持0.12m不放宽）
+                handoff_radius = 0.12
                 if self.reverse_goal == POINT_HOME:
                     pre_pose_ready = (0.03 <= pose_now[1] <= 0.11 and pose_now[0] >= 0.34)
                 else:
                     pre_pose_ready = (abs(pose_now[0] - gx) <= 0.025)
-                if pre_distance <= 0.12 and pre_pose_ready:
+                    if pre_pose_ready:
+                        ay = self.reverse_approach_yaw if self.reverse_approach_yaw is not None else 0.0
+                        open_side = ((pose_now[1] - gy) * math.sin(ay) >= 0.0)
+                        along_to_goal = (
+                            (pose_now[0] - self.reverse_goal[0]) * math.cos(ay) +
+                            (pose_now[1] - self.reverse_goal[1]) * math.sin(ay)
+                        )
+                        if open_side and along_to_goal <= 0.56:
+                            handoff_radius = 0.16
+                if pre_distance <= handoff_radius and pre_pose_ready:
                     self.get_logger().info(
                         f"已达开阔预瞄点附近 ({pose_now[0]:.2f},{pose_now[1]:+.2f}, 距预瞄 {pre_distance:.3f}m)，"
                         f"立即接管精摆正并直线倒车入库")
@@ -2014,10 +2026,10 @@ class GmCommNode(Node):
                 else:
                     self.reverse_trim_stall_ticks += 1
                     if self.reverse_trim_stall_ticks >= 5:
-                        self.reverse_trim_boost = min(0.10, self.reverse_trim_boost + 0.04)
+                        self.reverse_trim_boost = min(0.12, self.reverse_trim_boost + 0.04)
                         self.reverse_trim_stall_ticks = 0
-            raw_w = max(-0.32, min(0.32, 1.8 * odom_yaw_err))
-            min_trim_w = min(0.32, 0.22 + self.reverse_trim_boost)
+            raw_w = max(-0.36, min(0.36, 1.8 * odom_yaw_err))
+            min_trim_w = min(0.36, 0.24 + self.reverse_trim_boost)
             if abs(raw_w) < min_trim_w:
                 raw_w = math.copysign(min_trim_w, odom_yaw_err)
             twist.angular.z = raw_w

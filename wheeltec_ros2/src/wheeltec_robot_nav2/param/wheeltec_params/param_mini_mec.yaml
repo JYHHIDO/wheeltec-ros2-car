@@ -144,7 +144,7 @@ controller_server:
       enforce_path_inversion: false
       transform_tolerance: 0.5 #v2.8.5: 0.3->0.5 放宽 MPPI TF 容差，消除 EKF 10Hz 节拍间隙外推报错
       temperature: 0.3 #根据成本选择轨迹，0表示使用成本最佳的控制，巨大的值将导致仅取所有轨迹的平均值而不考虑成本。
-      gamma: 0.03 #v2.9.15: 0.015->0.03 温和抬高MPPI轨迹平滑度权重，压平直线/缓弯微幅呼吸起伏且不影响避障
+      gamma: 0.018 #v2.9.16: 0.03->0.018 保留微平滑同时释放52cm窄桥小幅纠偏转向，消除桥中僵停10s
       motion_model: "DiffDrive" #统一回纯差速模型（MPPI与velocity_smoother一致，避免横移打滑冲出地图）
       visualize: false #是否发布调试轨迹以供可视化。
       TrajectoryVisualizer: #轨迹可视化
@@ -303,8 +303,8 @@ global_costmap:
         map_subscribe_transient_local: True
       inflation_layer: #膨胀层参数
         plugin: "nav2_costmap_2d::InflationLayer"  #膨胀层插件
-        cost_scaling_factor: 12.0  # v2.9.5: 15.0->12.0 配合0.22m全局膨胀把斜桥与绕行通道全局线推回正中线，且叠加+5cm激光全图0误绕远
-        inflation_radius: 0.22  # v2.9.5: 0.15->0.22 消除第一段斜桥(15cm->22.4cm)及返航绕行竖廊(x=1.53->1.68正中)擦边过障
+        cost_scaling_factor: 16.0  # v2.9.16: 12.0->16.0 压低52cm富强镇斜桥中线膨胀惩罚，空桥100%优先直走富强镇不再误绕小康村，堵死仍自动改道
+        inflation_radius: 0.18  # v2.9.16: 0.22->0.18 保持斜桥对称居中且避免1像素激光抖动把斜桥总代价顶过小康村宽桥
       always_send_full_costmap: True               #是否每次更新时都发送完整的成本图，而不是更新
   global_costmap_client:
     ros__parameters:

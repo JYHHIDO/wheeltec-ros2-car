@@ -802,6 +802,17 @@ ssh -t wheeltec@192.168.5.200 "/home/wheeltec/run_gm_logged.sh"
       - 前置备份 `/home/wheeltec/backup_param_mini_mec_20261219_v2914.yaml`（`3899d87d`）；Docker `ros2` 静态校验通过（`DOCKER_STATIC_VERIFY_V2915_OK`，全程零动轮，`src`/`install` MD5 一致），已 `sync` 落盘，双黄金备份完好。
     - **快速回滚至 `v2.9.14`**：
       `cp -a /home/wheeltec/backup_param_mini_mec_20261219_v2914.yaml /home/wheeltec/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml && sync`
+  - **2026-12-19 17:43 `v2.9.16` 提升富强镇斜桥通行优先级（消除空桥误绕小康村）+ 回调 `gamma` 解开窄桥 10 秒僵停（Tag `v2.9.16-bigmap-prefer-fuqiang-bridge`）**：
+    - **前置实车基线（`v2.9.15` 8 趟实测 [gm_20261219_173024.log](file:///home/kekeke/桌面/大图小车/车端日志同步/recommended/gm_20261219_173024.log) + [nav2_20261219_173013.log](file:///home/kekeke/桌面/大图小车/车端日志同步/recommended/nav2_20261219_173013.log)）**：
+      - 8/8 趟全成，`Goal failed = 0`、`Control loop missed = 0`、`TF Extrapolation Error = 0`，平均偏角 `1.5°`；
+      - 但空桥状态下趟 5/6 在富强镇斜桥口因 `global_costmap` `0.22 m / 12.0` 叠加 1 像素激光抖动将斜桥中心代价顶过小康村宽桥，导致误绕小康村且趟 6 出现路口横跳（`1.25 m → 2.93 m → 1.47 m → 2.85 m`）；另趟 7 因 `gamma=0.03` 在 52 cm 斜桥中段僵停 10 秒。
+    - **本次仅改 [param_mini_mec.yaml](file:///home/kekeke/桌面/Git-ROS/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml) 三行（新 MD5：`63fb73a9e4291fd042f40cbc6fb0dd96`，软链直通 `install/`；保留 `local_costmap 10 Hz`、`MPPI 10 Hz`、`EKF 20 Hz`、`gm_comm_node.py` `23f4f036` 与安全 BT `197117f9`）**：
+      1. `global_costmap.inflation_layer.inflation_radius: 0.22 → 0.18`，`cost_scaling_factor: 12.0 → 16.0`（空桥时斜桥中心代价大幅下降，100% 优先走富强镇斜桥不再误绕小康村；若斜桥真被动态障碍堵死，依然 100% 自动改道走小康村）；
+      2. `FollowPath.gamma: 0.03 → 0.018`（保留微平滑同时释放 52 cm 窄桥小幅纠偏转向，消除桥中僵停）。
+    - **车端备份与校验**：
+      - 前置备份 `/home/wheeltec/backup_param_mini_mec_20261219_v2915.yaml`（`e0290d3c`）；Docker `ros2` 静态校验通过（`DOCKER_STATIC_VERIFY_V2916_OK`，全程零动轮，`src`/`install` MD5 一致），已 `sync` 落盘，双黄金备份完好。
+    - **快速回滚至 `v2.9.15`**：
+      `cp -a /home/wheeltec/backup_param_mini_mec_20261219_v2915.yaml /home/wheeltec/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml && sync`
 
 ---
 

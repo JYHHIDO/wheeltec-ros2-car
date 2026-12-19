@@ -732,6 +732,18 @@ ssh -t wheeltec@192.168.5.200 "/home/wheeltec/run_gm_logged.sh"
       - 车端 `my_app` 1.28 s 编译完成，Docker `ros2` 静态校验通过（`DOCKER_STATIC_VERIFY_V2910_OK`，`ekf.yaml=10.0 Hz`、`src`/`build`/`install` MD5 全一致，`ZERO_ROS_NODES_RUNNING`），已 `sync` 落盘，双黄金备份完好。
     - **快速回滚至 `v2.9.9`**：
       `cp -a /home/wheeltec/backup_gm_comm_node_20261219_v299.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && /home/wheeltec/build_my_app.sh && sync`
+  - **2026-12-19 15:10 `v2.9.11` 单变量将 EKF 定位融合频率从 `10 Hz` 提升至 `20 Hz`（Tag `v2.9.11-bigmap-ekf-20hz`）**：
+    - **前置实车基线（`v2.9.10` 6 趟实测 [gm_20261219_143833.log](file:///home/kekeke/桌面/大图小车/车端日志同步/recommended/gm_20261219_143833.log) + [nav2_20261219_143819.log](file:///home/kekeke/桌面/大图小车/车端日志同步/recommended/nav2_20261219_143819.log)）**：
+      - 6/6 趟全成（含石桥村 + 青山村 + 基站），`0` 失败、`0` 摆正超时、`0` 复核、`0` 丢帧，`0` `long_trim` 单轮拧偏；
+      - 6 趟纵向精度全部 `0.1~0.8 cm`（石桥村 `0.7 cm / +0.1°`、`0.6 cm / -0.5°`，青山村回基站 `1.1 cm / -1.3°`），平均偏角 `1.32°`（最大 `2.3°`），单趟平均耗时降至 `31.4 s`（最快 `27.6 s`，较 `v2.9.9` 提速 `~6.5 s`）；
+      - 但 `nav2` 日志仍有 `43` 次轻量 `TF Extrapolation Error`（`10 Hz` EKF 每 `100 ms` 才更新一帧 `odom` TF）。
+    - **本次单变量改动（仅改 [ekf.yaml](file:///home/kekeke/桌面/Git-ROS/wheeltec_ros2/src/turn_on_wheeltec_robot/config/ekf.yaml) 第 7 行，新 MD5：`7530e494aedf386e6864a979f8f23003`，车端 `install/` 软链自动生效；`gm_comm_node.py` `10f6189a`、`param_mini_mec.yaml` `f472e8d9`、安全 BT `197117f9`、`wheeltec_param.yaml` `aaf854b7` 全部零改动）**：
+      - `ekf_filter_node.ros__parameters.frequency: 10.0 → 20.0`（继续保留已滤波的 `imu0: /imu/data_filtered`，不沿用老车 `/imu/data_raw`），将 `odom_combined → base_footprint` TF 节拍从 `100 ms` 缩至 `50 ms`，精准对齐底层 20 Hz 里程计与 `gm_comm_node` 20 Hz 倒车闭环。
+    - **车端备份与校验**：
+      - 前置备份 `/home/wheeltec/backup_ekf_20261219_v2910.yaml`（MD5 `e1651170e637388389df0d84d3345f72`）；
+      - Docker `ros2` 静态校验通过（`DOCKER_STATIC_VERIFY_V2911_OK`，`src`/`install` MD5 一致，`ZERO_ROS_NODES_RUNNING`），已 `sync` 落盘，双黄金备份完好。
+    - **快速回滚至 `v2.9.10`（10 Hz EKF）**：
+      `cp -a /home/wheeltec/backup_ekf_20261219_v2910.yaml /home/wheeltec/wheeltec_ros2/src/turn_on_wheeltec_robot/config/ekf.yaml && sync`
 
 ---
 

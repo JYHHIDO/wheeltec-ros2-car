@@ -111,13 +111,13 @@ controller_server:
     general_goal_checker: #目标检查器
       stateful: True
       plugin: "nav2_controller::SimpleGoalChecker"
-      xy_goal_tolerance: 0.08    #v2.9.13: 0.06->0.08 兼顾青山村居中收敛与基站7cm防憋38s（居中仍由gm_comm_node早接管）
+      xy_goal_tolerance: 0.10    #v2.9.14: 0.08->0.10 给差速车留足防侧停死锁的捕抓半径（仍比早期0.12收紧）
       yaw_goal_tolerance: 0.20    #0.12->0.20(~11.5deg) 放宽末端航向容差，减少死角微调
     # DWB parameters
     FollowPath: 
       plugin: "nav2_rotation_shim_controller::RotationShimController" #旋转控制器
       primary_controller: "nav2_mppi_controller::MPPIController" #MPPI控制器
-      angular_dist_threshold: 0.65  #v2.9.13: 0.42(24°)->0.65(37°)，消除弯道/桥口1Hz重规划触发刹停原地扭头再加速的顿挫感
+      angular_dist_threshold: 0.52  #v2.9.14: 0.65(37°)->0.52(30°)，折中过弯顺滑与出桥爬升上基站中轴
       forward_sampling_distance: 0.35
       rotate_to_heading_angular_vel: 1.3 #v2.9.0: 1.8->1.3 适配装车斗后更大转动惯量，减少原地急甩尾扫障碍
       max_angular_accel: 2.2 #v2.9.0: 3.5->2.2 柔化角加减速，抑制过弯外甩与车头抖动
@@ -162,7 +162,7 @@ controller_server:
         enabled: true
         cost_power: 1
         cost_weight: 3.0 #权重参数
-        threshold_to_consider: 0.5  #考虑阈值：机器人与目标之间的最小距离（米），超过此距离则考虑角度目标成本
+        threshold_to_consider: 0.20  #v2.9.14: 0.5->0.20 禁止在距预瞄50cm处提前把车头扳平180°引发差速车侧向停死锁
 
       GoalCritic: #当距离目标较近时，GoalCritic会激励机器人在空间上向目标导航
         enabled: true

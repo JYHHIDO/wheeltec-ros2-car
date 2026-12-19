@@ -776,6 +776,21 @@ ssh -t wheeltec@192.168.5.200 "/home/wheeltec/run_gm_logged.sh"
       - 前置备份 `/home/wheeltec/backup_param_mini_mec_20261219_v2912.yaml`（`75df1806`）；Docker `ros2` 静态校验通过（`DOCKER_STATIC_VERIFY_V2913_OK`，全程零动轮，`src`/`install` MD5 一致），已 `sync` 落盘，双黄金备份完好。
     - **快速回滚至 `v2.9.12`**：
       `cp -a /home/wheeltec/backup_param_mini_mec_20261219_v2912.yaml /home/wheeltec/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml && sync`
+  - **2026-12-19 16:54 `v2.9.14` 根除返航基站前差速侧向停死锁（保留 `v2.9.13` 全部 10 Hz 抗卡顿顺滑）（Tag `v2.9.14-bigmap-no-home-side-deadlock`）**：
+    - **前置实车基线（`v2.9.13` 6 趟实测 [gm_20261219_161602.log](file:///home/kekeke/桌面/大图小车/车端日志同步/recommended/gm_20261219_161602.log) + [nav2_20261219_161525.log](file:///home/kekeke/桌面/大图小车/车端日志同步/recommended/nav2_20261219_161525.log)）**：
+      - 抗卡顿收效显著：`Optimizer fail` 由上轮 `10` 次骤降至 8 次导航仅 **`3` 次（-77%）**，`Control loop missed = 0`、`TF Extrapolation Error = 0`，去石桥村趟 3/5 仅 `28 s / 30 s`（停位 `1.6 cm`）；
+      - 但全部 `24` 次 `Failed to make progress` 集中发生在返航基站预瞄 `(0.43, +0.06)` 正前（趟 2/4/6 分别卡 `12 s / 27 s / 200 s`）：日志显示车在四周 `30~50 cm` 空地处，因 `GoalAngleCritic`（`50 cm` 即介入）叠加 `angular_dist_threshold=0.65`，出桥未爬上 `y=+0.06` 即被提前拉平到 `yaw=171°~176°`，落入 `y=-0.02~-0.08` 的差速车纯侧向死锁夹缝。
+    - **本次精准修复（完整保留 `10 Hz / model_dt=0.10 / retry=3 / failure_tolerance=0.8 / margin=0.045 / EKF 20Hz / 安全BT`）**：
+      1. **[param_mini_mec.yaml](file:///home/kekeke/桌面/Git-ROS/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml)（新 MD5：`3899d87d7e7562904c2e503dd9530b33`）**：
+         - `GoalAngleCritic.threshold_to_consider: 0.5 → 0.20`（禁止在距预瞄 50 cm 远时提前把车头扳平到 180°，先让车顺畅斜插上 `y=+0.06` 中轴）；
+         - `angular_dist_threshold: 0.65 (37°) → 0.52 (30°)`（兼顾过弯顺滑与出桥上中轴）；
+         - `general_goal_checker.xy_goal_tolerance: 0.08 → 0.10`（给差速车留足防侧停死锁的安全捕抓圈）。
+      2. **[gm_comm_node.py](file:///home/kekeke/桌面/Git-ROS/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py)（新 MD5：`23f4f03695159676417ee74be0243607`）**：
+         - 基站早接管走廊及失败兜底 `y` 下限由 `0.03 → 0.015`（仍在 `HOME_CENTERLINE_Y=+0.01` 左侧、距右侧传送带 `>21 cm`）。
+    - **验证与落盘**：
+      - 本地 `test_v2914_suite.py` **3/3 全通**；车端前置备份 `backup_gm_comm_node_20261219_v2913.py`（`0d7abac6`）与 `backup_param_mini_mec_20261219_v2913.yaml`（`6257f88e`）；`my_app` 1.29 s 编译完成，Docker `ros2` 静态校验通过（`DOCKER_STATIC_VERIFY_V2914_OK`，全程零动轮，`src`/`build`/`install` MD5 全一致），已 `sync` 落盘，双黄金备份完好。
+    - **快速回滚至 `v2.9.13`**：
+      `cp -a /home/wheeltec/backup_gm_comm_node_20261219_v2913.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && cp -a /home/wheeltec/backup_param_mini_mec_20261219_v2913.yaml /home/wheeltec/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml && /home/wheeltec/build_my_app.sh && sync`
 
 ---
 

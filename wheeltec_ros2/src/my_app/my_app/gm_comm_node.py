@@ -1557,15 +1557,15 @@ class GmCommNode(Node):
             if pose_now is not None:
                 gx, gy = self.reverse_pre_goal
                 pre_distance = math.hypot(pose_now[0] - gx, pose_now[1] - gy)
-                # v2.9.0: 返回基站 P 改为双边走廊接管 (0.03 <= y <= 0.11 且 x >= 0.34)，
-                # 既杜绝偏右(<+0.03)蹭传送带，也杜绝从青山村(+y侧)返航在 y=+0.20~0.23m 过早接管导致横偏拉不回
+                # v2.9.0 / v2.9.14: 返回基站 P 双边走廊接管 (0.015 <= y <= 0.11 且 x >= 0.34)，
+                # 既仍在基站中轴(+0.01)左侧且距右侧传送带>21cm，又封死 y=0.015~0.03 夹缝避免差速侧停久等
                 # v2.9.4: 村落(石桥村/青山村)早接管中轴对正门限收紧 0.05->0.025m(2.5cm)，
                 # 避免从左侧斜桥进村刚到 gx-4.7cm 就过早接管导致初始横偏 5~6cm、倒车歪斜贴障
                 # v2.9.12: 村落已正中对准中轴(|x-gx|<=2.5cm)且在预瞄点外侧开阔广场(距终<=56cm)时，
                 # 早接管半径放宽 0.12->0.16m，杜绝停在距预瞄14cm外干等50s（更深村内仍保持0.12m不放宽）
                 handoff_radius = 0.12
                 if self.reverse_goal == POINT_HOME:
-                    pre_pose_ready = (0.03 <= pose_now[1] <= 0.11 and pose_now[0] >= 0.34)
+                    pre_pose_ready = (0.015 <= pose_now[1] <= 0.11 and pose_now[0] >= 0.34)
                 else:
                     pre_pose_ready = (abs(pose_now[0] - gx) <= 0.025)
                     if pre_pose_ready:
@@ -1624,7 +1624,7 @@ class GmCommNode(Node):
                 pre_lateral = abs(-dx * math.sin(ay) + dy * math.cos(ay))
                 if self.reverse_goal == POINT_HOME:
                     pre_ok = (pre_distance <= 0.12 and
-                              0.03 <= pose[1] <= 0.13 and
+                              0.015 <= pose[1] <= 0.13 and
                               pose[0] >= 0.32)
                 else:
                     pre_ok = pre_distance <= 0.15

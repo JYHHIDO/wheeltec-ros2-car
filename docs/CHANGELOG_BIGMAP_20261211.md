@@ -649,6 +649,32 @@ ssh -t wheeltec@192.168.5.200 "/home/wheeltec/run_gm_logged.sh"
     - **快速回滚至 `v2.9.5`**：
       `cp -a /home/wheeltec/backup_gm_comm_node_20261218_v295.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && cp -a /home/wheeltec/backup_param_mini_mec_20261218_v295.yaml /home/wheeltec/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml && /home/wheeltec/build_my_app.sh && sync`
 
+35. **`v2.9.7` 根治斜桥行驶中卡停（MPPI 采样与 BT 首轮重置调优）+ 消除倒车末段与纵向微调反打过冲（2026-12-19 09:44，Tag `v2.9.7-bigmap-anti-stall-mppi-and-smooth-dock`）**
+    - **2026-12-18 晚 `v2.9.6` 实测复盘（`gm_20261218_215549.log` + `nav2_20261218_215310.log`，`基站 P ↔ 石桥村 × 2 轮`、场地零改动、图 `e0066a1a`）**：
+      1. **已验证的收益**：4/4 全部一次中轴早接管成功，石桥村最好达 **`0.4 cm (4 mm) / 90.6°`**（历史最佳）、基站 `P` 达 **`0.7 cm / -2.0°`**；阶段 1 摆正提速 `~2 s`（`7.5~9.5 s`，0 超时、0 复核卡滞）；
+      2. **定位行驶中卡停两大根因**：
+         - `v2.9.6` 的 `reset_period=0.45 s` 过短，过斜桥弯道由 `RotationShimController` 微转超 `0.45 s` 即在桥中清空 MPPI 温启动（`Optimizer reset` 翻倍至 `6.0 次/趟`）；`progress_checker=0.15/5.5` 过急，趟 4 `21:58:23–27` 缓慢过桥（`0.79 → 0.62 m`）满 `5.5 s` 被强行打断，拖进 `23 s` 连环恢复震荡；
+         - 真图 `e0066a1a` 实测斜桥 `x=1.20` 处最窄仅 **`52 cm`**，而 MPPI 旧配置 `wz_std=0.25`（仅 `18% wz_max`）且前瞻 `24 步 = 3.0 s (51 cm)`，弯中转向抽样覆盖不足，容易在窄桥报 `Optimizer fail` 或憋出 `0.02 m/s` 低速死锁；
+      3. **定位倒车末段与 `long_trim` 扭头退化**：`v2.9.6` 阶段 2 低速转向死区补偿 `0.22@1.7°` + 限幅 `±0.42` 在末段 `0.036 m/s` 爬行时过激，趟 2/4 回基站末角反向过冲至 **`-4.0° / -6.9°`**；`long_trim` 触发门槛 `1.4°` 猛给 `0.18 rad/s`，把趟 4 刚摆直的 `-1.1°` 车头向前微挪 `2.8 cm` 后又扭歪到 **`-6.5°`**。
+    - **车端前置备份（均已 `sync` 落盘，两份黄金归档 `v2.4-GOLDEN` / `v2.8.4-GOLDEN` 原封未动）**：
+      - `/home/wheeltec/backup_gm_comm_node_20261219_v296.py`（MD5 `d33b5ecfc574e7f96ae137ba6bce3eb3`）
+      - `/home/wheeltec/backup_param_mini_mec_20261219_v296.yaml`（MD5 `1020089ba6b25bcfe48c740e210f53a3`）
+      - `/home/wheeltec/backup_bt_safe_no_local_clear_20261219_v296.xml`（MD5 `197117f90ed627f35f9c8a588b90ad6c`）
+    - **本次代码、参数与行为树升级（保留 `v2.9.6` 全部精度收益：`xy_goal_tolerance=0.06`、青山村 `0.42 m` 预瞄、基站 `0.025~0.085` 走廊、摆正自适应破静摩擦；保留全部核心安全不变量：纯 `DiffDrive`/`vy=0`、禁清局部代价地图、`1 Hz` 动态绕障、`global_costmap 0.22/12.0`、`PathAlign=26.0`、`collision_margin_distance=0.06`、`critical_weight=50.0`、分级 `transform_tolerance 1.0/0.6/0.5`、`wheeltec_param.yaml` `aaf854b7`、`/map` 辅助前移脱困与 `0.032 m/s` 低速堵转停机）**：
+      - **[param_mini_mec.yaml](file:///home/kekeke/桌面/Git-ROS/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml)**（新 MD5：`7f0b3ceb87ac469b8f224e2a737a531c`，`install/` 软链同步）：
+        - `reset_period: 0.45 → 1.0`（杜绝正常过桥 `RotationShim` 微转清空 MPPI）、`progress_checker: 0.15/5.5 → 0.20/8.0`（避免慢速过桥被中途误打断）；
+        - `FollowPath.wz_std: 0.25 → 0.45`、`time_steps: 24 → 20`（`2.5 s / 42.5 cm`，并降树莓派 `17%` MPPI 算力）、`angular_dist_threshold: 0.42 → 0.48`（减少桥中微折急停原地转）、`ax_max: 0.50 → 0.60`（对齐 `velocity_smoother`）、`ObstaclesCritic.repulsion_weight: 5.0 → 4.5`（缓和 `52 cm` 瓶颈双侧排斥拉锯）。
+      - **[navigate_to_pose_safe_no_local_clear.xml](file:///home/kekeke/桌面/Git-ROS/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/navigate_to_pose_safe_no_local_clear.xml)**（新 MD5：`f5d4aeab3c3402044be18e7d14f9783b`）：
+        - `RecoveryActions` 第 1 步合并为 `<Sequence name="ClearGlobalAndReset">`（`ClearGlobalCostmap` + `Wait 1s`，总耗时 `>1.0 s` 稳触发 `Optimizer reset`），第 2 步直连 `BackUp 0.15 m @ 0.08 m/s`；仍严格禁用 `ClearLocalCostmap`、保留 `1 Hz` 动态重规划。
+      - **[gm_comm_node.py](file:///home/kekeke/桌面/Git-ROS/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py)**（新 MD5：`a2865650dd57f8f4218b04688b9c3967`）：
+        - 阶段 2 `reverse` 收缓低速转向（蟹行 `3.8→3.4` / `±11.5°`、增益 `2.5/2.8→2.2/2.4`、死区补偿 `0.22@1.7°→0.17@2.5°`、限幅 `±0.42→±0.35 rad/s`），消除 `-4.0°/-6.9°` 反向过冲；
+        - 阶段 3b `long_trim` 航向锁死放宽死区 `1.4°→2.5°`、降力矩（`2.2→1.6`、下限 `0.18→0.14`、上限 `0.22→0.18`），杜绝微进拉回把车头扭歪到 `-6.5°`。
+    - **验证结果**：
+      - 本地 `test_v297_suite.py` **23/23 全通**（含真图 `e0066a1a` 800 轨迹 MPPI 斜桥瓶颈仿真、安全 BT XML 结构校验、阶段 2/3b 低速小偏角防过冲校验及全部历史回归）；
+      - 车端 `my_app` 1.29 s 编译完成并 `sync` 刷盘，Docker `ros2` 内 Python/`install/` YAML/BT XML 全量静态校验通过（`src`/`build`/`install` MD5 完全一致，全程零动轮，双黄金备份完好）。
+    - **快速回滚至 `v2.9.6`**：
+      `cp -a /home/wheeltec/backup_gm_comm_node_20261219_v296.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && cp -a /home/wheeltec/backup_param_mini_mec_20261219_v296.yaml /home/wheeltec/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml && cp -a /home/wheeltec/backup_bt_safe_no_local_clear_20261219_v296.xml /home/wheeltec/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/navigate_to_pose_safe_no_local_clear.xml && /home/wheeltec/build_my_app.sh && sync`
+
 ---
 
 ## 六、快速切换 / 回滚指令

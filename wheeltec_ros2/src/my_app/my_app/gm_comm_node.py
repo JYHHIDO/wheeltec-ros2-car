@@ -2163,10 +2163,11 @@ class GmCommNode(Node):
                 if abs(math.atan2(math.sin(m_yaw_err - l_yaw_err),
                                   math.cos(m_yaw_err - l_yaw_err))) <= 0.25:
                     l_yaw_err = m_yaw_err
-            # v2.9.0: 抬高微移航向锁死下限 0.14->0.18 rad/s、增益 1.8->2.2、触发阈值 2.0°->1.4°(0.025rad)、上限 ±0.22，防止微进拉回时被麦轮偏力带偏车头
-            wz_l = max(-0.22, min(0.22, 2.2 * l_yaw_err))
-            if abs(l_yaw_err) > 0.025 and abs(wz_l) < 0.18:
-                wz_l = math.copysign(0.18, l_yaw_err)
+            # v2.9.7: 放宽微移航向锁死死区 1.4°->2.5°(0.044rad) 并柔和化力矩 (1.6 / 下限0.14 / 上限0.18)，
+            # 防止低速微进拉回(0.038m/s)时因 1.5° 小波动猛打 0.18 rad/s 把刚摆直的车头反向扭歪到 -6.5°
+            wz_l = max(-0.18, min(0.18, 1.6 * l_yaw_err))
+            if abs(l_yaw_err) > 0.044 and abs(wz_l) < 0.14:
+                wz_l = math.copysign(0.14, l_yaw_err)
             twist.linear.x = self.reverse_long_dir * v_trim
             twist.angular.z = wz_l
             self.cmd_vel_pub.publish(twist)
@@ -2318,23 +2319,24 @@ class GmCommNode(Node):
                     REVERSE_BASE_CREEP_SPEED + self.reverse_speed_boost)
                 speed = min(REVERSE_CRUISE_SPEED, max(creep_floor, ramp_v))
             if speed_rem > REVERSE_STRAIGHT_DIST:
-                # v2.9.6: 前半段强化横向回中蟹行（3.0->3.8 斜率、±11°->±12.6° 上限）与航向跟随增益，
-                # 克服带车斗光滑地垫倒车时的顺时针偏航力矩与侧滑，确保青山村(-lat)与基站(+lat)均稳健回中
+                # v2.9.7: 温和蟹行回中（3.8->3.4 斜率、±12.6°->±11.5° 上限）+ 2.2 航向增益，
+                # 兼顾青山村 42cm 倒车与基站 +y 边沿稳健回中，同时杜绝小初始偏(-1.5cm)时过激蟹行反漂
                 lat_ctrl = max(-0.10, min(0.10, lat_total))
-                desired_yaw_offset = max(-0.22, min(0.22, 3.8 * lat_ctrl))
+                desired_yaw_offset = max(-0.20, min(0.20, 3.4 * lat_ctrl))
                 head_err = math.atan2(
                     math.sin(yaw_err + desired_yaw_offset),
                     math.cos(yaw_err + desired_yaw_offset))
-                wz_cmd = 2.5 * head_err
+                wz_cmd = 2.2 * head_err
             else:
-                # 末端 14cm：横向纠偏归零，专心锁死目标航向把车头提前拉直 (<2° 可零耗时跳过收尾旋转)
+                # 末端 14cm：横向纠偏归零，柔和锁死目标航向把车头拉直 (<2° 零耗时跳过收尾旋转)
                 head_err = yaw_err
-                wz_cmd = 2.8 * yaw_err
-            # v2.9.6: 麦轮转向死区补偿与力矩上限提升 (0.18->0.22, ±0.30->±0.42 rad/s)，稳健压制倒车偏航漂移
-            if abs(head_err) > 0.030 and abs(wz_cmd) < 0.22:
-                wz_cmd = math.copysign(0.22, head_err)
+                wz_cmd = 2.4 * yaw_err
+            # v2.9.7: 低速段转向死区补偿收缓 (0.22@1.7° -> 0.17@2.5°)、限幅 ±0.42->±0.35 rad/s，
+            # 消除末段低速爬行(0.036m/s)时微偏即猛打导致的 -4.0°/-6.9° 反向过冲
+            if abs(head_err) > 0.044 and abs(wz_cmd) < 0.17:
+                wz_cmd = math.copysign(0.17, head_err)
             twist.linear.x = -speed if abs(yaw_err) < 0.24 else -0.05
-            twist.angular.z = max(-0.42, min(0.42, wz_cmd))
+            twist.angular.z = max(-0.35, min(0.35, wz_cmd))
 
             # v2.9.1: 物理堵转/打滑即停保护（防范悬空机械爪或未建图盲区障碍被硬推）
             if abs(twist.linear.x) >= REVERSE_STALL_MIN_SPEED:

@@ -144,7 +144,7 @@ controller_server:
       enforce_path_inversion: false
       transform_tolerance: 0.5 #v2.8.5: 0.3->0.5 放宽 MPPI TF 容差，消除 EKF 10Hz 节拍间隙外推报错
       temperature: 0.3 #根据成本选择轨迹，0表示使用成本最佳的控制，巨大的值将导致仅取所有轨迹的平均值而不考虑成本。
-      gamma: 0.015 #平滑度（高）和低能耗（低）之间的权衡,保持默认值
+      gamma: 0.03 #v2.9.15: 0.015->0.03 温和抬高MPPI轨迹平滑度权重，压平直线/缓弯微幅呼吸起伏且不影响避障
       motion_model: "DiffDrive" #统一回纯差速模型（MPPI与velocity_smoother一致，避免横移打滑冲出地图）
       visualize: false #是否发布调试轨迹以供可视化。
       TrajectoryVisualizer: #轨迹可视化
@@ -224,7 +224,7 @@ controller_server_rclcpp_node:
 local_costmap:
   local_costmap:
     ros__parameters:
-      update_frequency: 6.0  #成本地图更新频率
+      update_frequency: 10.0  #v2.9.15: 6.0->10.0 对齐雷达10Hz与MPPI 10Hz，局部避障延迟167ms->100ms且消除靠近栏杆排斥力阶梯顿挫
       publish_frequency: 2.0 #将成本图发布到话题的频率
       global_frame: odom_combined      #全局框架
       robot_base_frame: base_footprint #机器人底座框架

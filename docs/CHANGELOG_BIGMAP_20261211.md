@@ -791,6 +791,17 @@ ssh -t wheeltec@192.168.5.200 "/home/wheeltec/run_gm_logged.sh"
       - 本地 `test_v2914_suite.py` **3/3 全通**；车端前置备份 `backup_gm_comm_node_20261219_v2913.py`（`0d7abac6`）与 `backup_param_mini_mec_20261219_v2913.yaml`（`6257f88e`）；`my_app` 1.29 s 编译完成，Docker `ros2` 静态校验通过（`DOCKER_STATIC_VERIFY_V2914_OK`，全程零动轮，`src`/`build`/`install` MD5 全一致），已 `sync` 落盘，双黄金备份完好。
     - **快速回滚至 `v2.9.13`**：
       `cp -a /home/wheeltec/backup_gm_comm_node_20261219_v2913.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && cp -a /home/wheeltec/backup_param_mini_mec_20261219_v2913.yaml /home/wheeltec/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml && /home/wheeltec/build_my_app.sh && sync`
+  - **2026-12-19 17:24 `v2.9.15` 零风险丝滑微调：`local_costmap` 提至 `10 Hz` + MPPI `gamma` 微抬至 `0.03`（Tag `v2.9.15-bigmap-10hz-local-costmap-gamma`）**：
+    - **前置实车基线（`v2.9.14` 6 趟实测 [gm_20261219_165527.log](file:///home/kekeke/桌面/大图小车/车端日志同步/recommended/gm_20261219_165527.log) + [nav2_20261219_165516.log](file:///home/kekeke/桌面/大图小车/车端日志同步/recommended/nav2_20261219_165516.log)）**：
+      - 6/6 趟全部一次早接管秒入库，`Failed to make progress = 0`（从 24 次清零）、`Running backup = 0`、`Collision Ahead = 0`、`Goal failed = 0`、`TF Extrapolation Error = 0`、`Control loop missed = 0`；
+      - 全部 6 趟稳在 **`28~31 s`（均值 `29.8 s`）**，石桥村/基站多次停进 `2~7 mm`（`0.2 cm / 0.7 cm / 0.3 cm`）。
+    - **本次仅改 [param_mini_mec.yaml](file:///home/kekeke/桌面/Git-ROS/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml) 两行（新 MD5：`e0290d3cc3775aba0d05ca6f758745c9`，软链直通 `install/`；`gm_comm_node.py` `23f4f036`、`ekf.yaml` `7530e494`、安全 BT `197117f9`、膨胀半径及所有其余参数零改动）**：
+      1. `local_costmap.update_frequency: 6.0 → 10.0 Hz`（与雷神 N10 Plus `10 Hz` 和 MPPI `10 Hz` 三频对齐，局部感知延迟从 `167 ms → 100 ms`，消除贴近栏杆时排斥力阶梯顿挫，同时避障响应更快）；
+      2. `FollowPath.gamma: 0.015 → 0.03`（温和提高 MPPI 轨迹平滑度权重，压平直线/缓弯轻微速度呼吸起伏）。
+    - **车端备份与校验**：
+      - 前置备份 `/home/wheeltec/backup_param_mini_mec_20261219_v2914.yaml`（`3899d87d`）；Docker `ros2` 静态校验通过（`DOCKER_STATIC_VERIFY_V2915_OK`，全程零动轮，`src`/`install` MD5 一致），已 `sync` 落盘，双黄金备份完好。
+    - **快速回滚至 `v2.9.14`**：
+      `cp -a /home/wheeltec/backup_param_mini_mec_20261219_v2914.yaml /home/wheeltec/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml && sync`
 
 ---
 

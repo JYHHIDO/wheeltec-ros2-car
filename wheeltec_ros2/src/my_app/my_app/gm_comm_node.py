@@ -92,7 +92,7 @@ POINT_RADIUS = 0.20              # v2.8.4: 任务点判定半径 0.08->0.20m(20c
 # 倒车入库参数（v2.8 默认对石桥村、青山村、基站 P 全部启用开阔处掉头朝外 + 直线倒车入库）：
 # 先到目标/返航点正前方开阔处对正朝外，再直线倒车进入中心，全程带实时激光后防撞保护。
 REVERSE_PRE_OFFSET = 0.43        # v2.8.5: 0.40->0.43m，基站 P 前方 43cm 开阔点 (0.43, +0.06)，确保 Nav2 12cm 到位圈全程保持在 x>=0.31m
-HOME_REVERSE_PRE_Y = 0.06        # v2.9.0: 0.11->0.06m，依然偏左 6cm 避让右侧传送带，且与基站中轴 (y=+0.01) 仅差 5cm，43cm 倒车可轻松拉正
+HOME_REVERSE_PRE_Y = 0.08        # v2.9.17: 0.06->0.08m，给右侧传送带多留2cm安全裕量，杜绝Nav2在10cm圈右沿(y=-0.024)交卷蹭传送带
 HOME_CENTERLINE_Y = 0.01         # v2.8.4: 0.02->0.01m，既贴近基站中心提高回库精度，又保留 1cm 避让传送带裕量
 SHIQIAO_REVERSE_PRE_OFFSET = 0.38   # v2.8: 石桥村前 38cm 开阔广场 (1.68, -0.60)，净空 ~38cm
 QINGSHAN_REVERSE_PRE_OFFSET = 0.35  # v2.8: 青山村前 35cm 开阔处 (1.63, +0.65)，净空 ~37cm
@@ -132,7 +132,7 @@ CAR_FRONT_X = 0.140              # base_footprint 到车头边缘距离 (m)
 CAR_REAR_X = -0.140              # base_footprint 到车尾边缘距离 (m)
 CAR_HALF_WIDTH = 0.130           # 后防撞检测半宽 (车半宽 0.116 + 1.4cm 余量)
 REVERSE_REAR_STOP_DIST = 0.06    # 车尾距后方障碍 < 6cm 时平稳提前刹停
-REVERSE_RIGHT_STOP_DIST = 0.025  # 基站 P 倒车时右侧边缘距传送带/栏杆 < 2.5cm 立即急停
+REVERSE_RIGHT_STOP_DIST = 0.035  # v2.9.17: 0.025->0.035m，基站P倒车右侧距传送带/栏杆<3.5cm提前急停防蹭柱子
 REVERSE_REAR_MIN_POINTS = 3      # 侧/前至少 3 个有效激光点触发，过滤单/双点杂波
 REVERSE_REAR_MIN_CLUSTER_POINTS = 5  # v2.8.9: 车尾后防撞要求连续有效射线簇 >=5 束(>=3.3°)，彻底免疫底盘细缝/细线鬼影，真栏杆(15~50束)不受影响
 # v2.9.1: 静态地图(/map)虚拟后防撞墙 + 物理堵转防硬推双保险（弥补车尾电池仓 60° 水平盲区与车斗/机械爪高度盲区）
@@ -1557,15 +1557,15 @@ class GmCommNode(Node):
             if pose_now is not None:
                 gx, gy = self.reverse_pre_goal
                 pre_distance = math.hypot(pose_now[0] - gx, pose_now[1] - gy)
-                # v2.9.0 / v2.9.14: 返回基站 P 双边走廊接管 (0.015 <= y <= 0.11 且 x >= 0.34)，
-                # 既仍在基站中轴(+0.01)左侧且距右侧传送带>21cm，又封死 y=0.015~0.03 夹缝避免差速侧停久等
+                # v2.9.0 / v2.9.14 / v2.9.17: 返回基站 P 双边走廊接管 (0.015 <= y <= 0.13 且 x >= 0.34)，
+                # 配合 HOME_REVERSE_PRE_Y=0.08 居中对称，既严守基站中轴(+0.01)左侧避让传送带，又不漏接
                 # v2.9.4: 村落(石桥村/青山村)早接管中轴对正门限收紧 0.05->0.025m(2.5cm)，
                 # 避免从左侧斜桥进村刚到 gx-4.7cm 就过早接管导致初始横偏 5~6cm、倒车歪斜贴障
                 # v2.9.12: 村落已正中对准中轴(|x-gx|<=2.5cm)且在预瞄点外侧开阔广场(距终<=56cm)时，
                 # 早接管半径放宽 0.12->0.16m，杜绝停在距预瞄14cm外干等50s（更深村内仍保持0.12m不放宽）
                 handoff_radius = 0.12
                 if self.reverse_goal == POINT_HOME:
-                    pre_pose_ready = (0.015 <= pose_now[1] <= 0.11 and pose_now[0] >= 0.34)
+                    pre_pose_ready = (0.015 <= pose_now[1] <= 0.13 and pose_now[0] >= 0.34)
                 else:
                     pre_pose_ready = (abs(pose_now[0] - gx) <= 0.025)
                     if pre_pose_ready:
@@ -1614,6 +1614,7 @@ class GmCommNode(Node):
         if self.reverse_goal is not None:
             pose = self.get_current_pose()
             pre_ok = False
+            home_right_unsafe = False
             pre_distance = float('inf')
             if pose is not None and self.reverse_pre_goal is not None:
                 gx, gy = self.reverse_pre_goal
@@ -1623,12 +1624,14 @@ class GmCommNode(Node):
                 ay = self.reverse_approach_yaw or 0.0
                 pre_lateral = abs(-dx * math.sin(ay) + dy * math.cos(ay))
                 if self.reverse_goal == POINT_HOME:
+                    # v2.9.17: 硬门禁——即使Nav2报SUCCEEDED，若已偏右(y<+0.005m)靠近传送带也绝不盲目倒车
+                    home_right_unsafe = (pose[1] < 0.005)
                     pre_ok = (pre_distance <= 0.12 and
-                              0.015 <= pose[1] <= 0.13 and
+                              0.015 <= pose[1] <= 0.14 and
                               pose[0] >= 0.32)
                 else:
                     pre_ok = pre_distance <= 0.15
-            if nav_ok or pre_ok:
+            if (nav_ok or pre_ok) and not home_right_unsafe:
                 if not nav_ok:
                     self.get_logger().warning(
                         f"Nav2 未报成功，但距预瞄点仅 {pre_distance:.3f} m，继续倒车流程")
@@ -1636,10 +1639,15 @@ class GmCommNode(Node):
                     f"已到预瞄点附近（误差 {pre_distance:.3f} m），开始摆正并倒车")
                 self.start_reversing()
             else:
-                if self._retry_navigation(f"预瞄点误差 {pre_distance:.3f} m"):
+                fail_reason = (
+                    f"基站预瞄偏右靠近传送带 (y={pose[1]:+.3f}m < +0.005m)，拒绝盲目倒车"
+                    if home_right_unsafe and pose is not None
+                    else f"预瞄点误差 {pre_distance:.3f} m"
+                )
+                if self._retry_navigation(fail_reason):
                     return
                 self.get_logger().warning(
-                    f"未到达预瞄点（误差 {pre_distance:.3f} m），重试已用尽")
+                    f"未到达安全预瞄点（{fail_reason}），重试已用尽")
                 self.reverse_goal = None
                 self._finish_navigation()
                 self.set_status(DEV_STATUS_IDLE, ERR_OTHER)

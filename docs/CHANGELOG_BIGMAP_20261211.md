@@ -813,6 +813,20 @@ ssh -t wheeltec@192.168.5.200 "/home/wheeltec/run_gm_logged.sh"
       - 前置备份 `/home/wheeltec/backup_param_mini_mec_20261219_v2915.yaml`（`e0290d3c`）；Docker `ros2` 静态校验通过（`DOCKER_STATIC_VERIFY_V2916_OK`，全程零动轮，`src`/`install` MD5 一致），已 `sync` 落盘，双黄金备份完好。
     - **快速回滚至 `v2.9.15`**：
       `cp -a /home/wheeltec/backup_param_mini_mec_20261219_v2915.yaml /home/wheeltec/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml && sync`
+  - **2026-12-22 21:35 `v2.9.17` 基站返航防偏右撞传送带硬门禁 + 预瞄左移 `2 cm` + 右侧急停提前至 `3.5 cm`（Tag `v2.9.17-bigmap-home-conveyor-guard`）**：
+    - **前置实车复盘（`2026-12-22 21:03` 4 轮实测 [gm_20261222_210303.log](file:///home/kekeke/桌面/大图小车/车端日志同步/recommended/gm_20261222_210303.log)）**：
+      - 8/8 趟全成，4 趟去石桥村停位 `1.6~3.0 cm / 88.6°~90.6°`，后 3 趟回基站 `2.2~2.6 cm`；
+      - 第 1 趟返航（`21:04:47`）车在 `(0.379, -0.024)` 已偏右落入传送带危险侧，虽未触发安全走廊早接管，但因距预瞄 `0.098 m <= 0.10 m` 触发 Nav2 `SUCCEEDED` 绕过门禁直接倒车，倒至 `y=-0.075 m` 蹭上传送带并触发物理硬堵转停机；
+      - 另确认 12 月 21 日演示重扫的新地图 `112a9042` 相对旧黄金图 `bc1d9288` 整体墙体前移 `dx=+0.05 m`（建图起点放偏后 ~5 cm），导致实车视觉整体偏后 ~5 cm。
+    - **本次仅改 [gm_comm_node.py](file:///home/kekeke/桌面/Git-ROS/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py)（新 MD5：`5c985a11eda4d48466633ea852108f94`；`param_mini_mec.yaml` `63fb73a9`、`ekf.yaml` `7530e494`、安全 BT `197117f9` 零改动）**：
+      1. **基站防偏右硬门禁**：在 `check_nav_status()` 中即使 Nav2 报 `TaskResult.SUCCEEDED`，若目标是基站 P 且车偏右 `pose[1] < +0.005 m`，**坚决拒绝盲目倒车**，触发激光脱困重试重新对正进走廊；
+      2. **`HOME_REVERSE_PRE_Y: 0.06 → 0.08 m`**（同步早接管走廊上限 `0.11 → 0.13`，失败兜底上限 `0.13 → 0.14`），给右侧传送带多留 `2 cm` 裕量；
+      3. **`REVERSE_RIGHT_STOP_DIST: 0.025 → 0.035 m`**，基站倒车右侧防撞急停再提前 `1 cm`。
+    - **验证与落盘**：
+      - 本地 `test_v2917_suite.py` **4/4 全通**（复现 `21:04:47` `(0.379, -0.024)` `SUCCEEDED` 场景准确拒绝倒车并转重试）；
+      - 车端前置备份 `/home/wheeltec/backup_gm_comm_node_20261222_v2916.py`（`23f4f036`）；`my_app` 1.26 s 编译完成，Docker `ros2` 静态校验通过（`DOCKER_STATIC_VERIFY_V2917_OK`，`ZERO_ROS_NODES_RUNNING`，`src`/`build`/`install` MD5 全一致），已 `sync` 落盘，双黄金备份完好。
+    - **快速回滚至 `v2.9.16`**：
+      `cp -a /home/wheeltec/backup_gm_comm_node_20261222_v2916.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && /home/wheeltec/build_my_app.sh && sync`
 
 ---
 

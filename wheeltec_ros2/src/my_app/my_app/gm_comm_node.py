@@ -124,7 +124,7 @@ REVERSE_DECEL_DIST = 0.18            # 阶段2末端 18cm 连续比例减速，�
 REVERSE_BASE_CREEP_SPEED = 0.036     # 阶段2末端基础爬行速度 (m/s)，卡滞时按实测车速自适应抬升
 REVERSE_LONG_TRIM_BASE_SPEED = 0.054 # v2.9.8: 阶段3b纯直进起步速度 (m/s)，四轮同步破静摩擦且 wz=0
 REVERSE_MAX_CREEP_SPEED = 0.072      # 阶段2/3b自适应爬行速度上限 (m/s)
-REVERSE_BRAKE_LEAD_SEC = 0.45        # v2.9.18: 0.22->0.45s 速度自适应提前刹停(抵消末速~0.04m/s下约1.8cm停稳惯性滑行，消除富强镇多溜2-3cm)
+REVERSE_BRAKE_LEAD_SEC = 0.26        # v2.9.19: 0.45->0.26s 温和速度自适应提前刹停(避免0.45s在3.6cm早刹触发二次long_trim微退)
 REVERSE_STOP_MARGIN = 0.004          # 预测刹停余量 (4mm)
 REVERSE_FINAL_TRIM_START = 0.052     # v2.9.10: 2.0°->3.0° 仅在真正明显偏斜(>3°)时才触发单次原地摆直，<=3° 零耗时直接到位
 REVERSE_FINAL_TRIM_TOL = 0.035       # v2.9.10: 1.7°->2.0° 匹配轻柔原地微摆直无过冲

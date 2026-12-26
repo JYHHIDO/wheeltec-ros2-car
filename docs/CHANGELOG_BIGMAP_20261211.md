@@ -846,6 +846,17 @@ ssh -t wheeltec@192.168.5.200 "/home/wheeltec/run_gm_logged.sh"
       - `my_app` `--symlink-install` 编译完成，Docker `ros2` 静态校验通过（`DOCKER_STATIC_VERIFY_V2918_OK`，`ZERO_ROS_NODES_RUNNING`，已 `sync` 落盘，双黄金备份完好）。
     - **快速回滚至 `v2.9.18` 前状态**：
       `cp -a /home/wheeltec/backup_wheeltec_param_20261226_v289.yaml /home/wheeltec/wheeltec_ros2/src/turn_on_wheeltec_robot/config/wheeltec_param.yaml && cp -a /home/wheeltec/backup_param_mini_mec_20261226_v2916.yaml /home/wheeltec/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml && cp -a /home/wheeltec/backup_gm_comm_node_20261226_0a947321.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && cp /home/wheeltec/backup_map_20261226_2102_d1a426eb/WHEELTEC.* /home/wheeltec/wheeltec_ros2/src/wheeltec_robot_nav2/map/ && sync`
+  - **2026-12-26 21:36 `v2.9.19` 回调倒车提前刹停常数至 `0.26 s`（保留雷达 168° 去鬼影与局部防擦边）（Tag `v2.9.19-bigmap-brake-lead-026`）**：
+    - **前置实车复盘（`2026-12-26 21:23` 实测 [gm_20261226_212313.log](file:///home/kekeke/桌面/大图小车/车端日志同步/recommended/gm_20261226_212313.log) & [nav2_20261226_212319.log](file:///home/kekeke/桌面/大图小车/车端日志同步/recommended/nav2_20261226_212319.log)）**：
+      - 雷达 `168°` 幽灵点屏蔽显著生效：`Optimizer fail` 由 `11 → 2`、`Running backup` 由 `5 → 1`、`Collision Ahead` 由 `5 → 1`；
+      - 但 `REVERSE_BRAKE_LEAD_SEC=0.45 s` 偏大，在距目标 `3.6 cm` 末速 `0.077 m/s` 时过早触发刹停，0.5 s 后又诱发 `long_trim` 二次“微退补齐”；同时 12 月 15 日旧黄金图 `bc1d9288` 与现场地墙体位置不符，用户将直接针对现场地重新建图。
+    - **本次仅改 [gm_comm_node.py](file:///home/kekeke/桌面/Git-ROS/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py)（新 MD5：`e34e69b1c7a6f4ea00e5680be54f0309`；保留 `wheeltec_param.yaml` `1e205f4c` 与 `param_mini_mec.yaml` `00c78334` 不动）**：
+      1. `REVERSE_BRAKE_LEAD_SEC: 0.45 → 0.26 s`（温和速度自适应提前刹停，避免早刹触发二次补退）；
+      2. 地图留待用户针对现场地重新扫描生成。
+    - **车端备份与校验**：
+      - 前置备份 `/home/wheeltec/backup_gm_comm_node_20261226_v2918.py`（`4506c98b`）；`my_app` `--symlink-install` 编译通过，Docker `ros2` 静态校验通过（`DOCKER_STATIC_VERIFY_V2919_OK`，全程零动轮，`NO_ROS_RUNNING`，已 `sync` 落盘，双黄金备份完好）。
+    - **快速回滚至 `v2.9.18`**：
+      `cp -a /home/wheeltec/backup_gm_comm_node_20261226_v2918.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && sync`
 
 ---
 

@@ -32,7 +32,7 @@ lidar_type: ls_N10Plus_uart
 x10:
   lidar_port: /dev/wheeltec_lidar  # 雷达连接串口名称 使用网口请将值改为空
   angle_disable_min: [12900, 21300]  # v2.8.9: 将车尾物理完全遮挡的电池/主板死角 129~188° 连续屏蔽(消除139~156°/171~180°细缝漏光鬼影)，保留前/左右与188~213°左后开阔视野
-  angle_disable_max: [18800, 22200]  # 对应 driver azimuth 129~188, 213~222 deg
+  angle_disable_max: [19400, 22200]  # v2.9.18: 18800->19400 消除 ROS 168.0~169.3deg(azimuth 190.7~192.0deg) 左后角铜柱自遮挡0cm幽灵点
 
 # lscx系列多线雷达可修改内容
 lscx:

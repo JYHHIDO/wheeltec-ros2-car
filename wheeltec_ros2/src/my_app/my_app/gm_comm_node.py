@@ -33,20 +33,24 @@
 #    旧的串口偏移方案 (接收 x-0.15 / -y+0.2, 发送 +20cm/+15cm) 为废案, 已全部去除。
 # ============================================================================
 import math
+import os
 import queue
+import subprocess
+import threading
 import time
 
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy
 from geometry_msgs.msg import PoseStamped, Twist
-from nav_msgs.msg import OccupancyGrid
+from nav_msgs.msg import OccupancyGrid, Path
 from sensor_msgs.msg import LaserScan
 try:
     from nav2_simple_commander.robot_navigator import BasicNavigator, TaskResult
 except ImportError:                      # 兼容旧版：拿不到 TaskResult 时按“到达即成功”处理
     from nav2_simple_commander.robot_navigator import BasicNavigator
     TaskResult = None
+from lifecycle_msgs.srv import GetState                             # 异步检测 Nav2 生命周期状态
 from rcl_interfaces.msg import ParameterDescriptor                  # 参数声明
 from tf2_ros import TransformListener, Buffer                       # 坐标监听器
 from tf_transformations import euler_from_quaternion                # 四元数转欧拉角
@@ -89,6 +93,15 @@ POINT_SHIQIAO  = (1.63, -1.0)    # 石桥村（控制台 1.83, 2.25 对应的 Na
 
 POINT_RADIUS = 0.20              # v2.8.4: 任务点判定半径 0.08->0.20m(20cm)，控制台点偏几厘米也能稳定命中村落倒车入库
 
+# M07 语音播报区域配置 (智能车坐标系, 米)
+# 富强镇（GuideMap 底图“小镇”区域: 控制台 X∈[1.72,2.07], Y∈[2.10,2.47] -> 车体 X∈[1.52,1.87], Y∈[-1.22,-0.85]，边缘各放宽 3cm）
+FUQIANG_X_MIN = 1.49
+FUQIANG_X_MAX = 1.90
+FUQIANG_Y_MIN = -1.25
+FUQIANG_Y_MAX = -0.82
+HOME_ANNOUNCE_RADIUS = 0.30
+M07_AUDIO_DEFAULT_DIR = "/home/wheeltec/wheeltec_ros2/src/my_app/audio"
+
 # 倒车入库参数（v2.8 默认对石桥村、青山村、基站 P 全部启用开阔处掉头朝外 + 直线倒车入库）：
 # 先到目标/返航点正前方开阔处对正朝外，再直线倒车进入中心，全程带实时激光后防撞保护。
 REVERSE_PRE_OFFSET = 0.43        # v2.8.5: 0.40->0.43m，基站 P 前方 43cm 开阔点 (0.43, +0.06)，确保 Nav2 12cm 到位圈全程保持在 x>=0.31m
@@ -111,7 +124,7 @@ REVERSE_DECEL_DIST = 0.18            # 阶段2末端 18cm 连续比例减速，�
 REVERSE_BASE_CREEP_SPEED = 0.036     # 阶段2末端基础爬行速度 (m/s)，卡滞时按实测车速自适应抬升
 REVERSE_LONG_TRIM_BASE_SPEED = 0.054 # v2.9.8: 阶段3b纯直进起步速度 (m/s)，四轮同步破静摩擦且 wz=0
 REVERSE_MAX_CREEP_SPEED = 0.072      # 阶段2/3b自适应爬行速度上限 (m/s)
-REVERSE_BRAKE_LEAD_SEC = 0.22        # 速度自适应预测刹停时间常数 (s): s_stop = rem - v_meas * T_lag
+REVERSE_BRAKE_LEAD_SEC = 0.45        # v2.9.18: 0.22->0.45s 速度自适应提前刹停(抵消末速~0.04m/s下约1.8cm停稳惯性滑行，消除富强镇多溜2-3cm)
 REVERSE_STOP_MARGIN = 0.004          # 预测刹停余量 (4mm)
 REVERSE_FINAL_TRIM_START = 0.052     # v2.9.10: 2.0°->3.0° 仅在真正明显偏斜(>3°)时才触发单次原地摆直，<=3° 零耗时直接到位
 REVERSE_FINAL_TRIM_TOL = 0.035       # v2.9.10: 1.7°->2.0° 匹配轻柔原地微摆直无过冲
@@ -236,6 +249,16 @@ class GmCommNode(Node):
         # 倒车后防撞与基站右侧防撞雷达状态 (v2.8) + 重试前微退脱困状态 (v2.8.3) + 静态地图虚拟后防撞 (v2.9.1)
         self.scan_sub = None
         self.map_sub = None
+        self.plan_sub = None
+        self._nav_session_id = 0
+        self._nav_start_time = 0.0
+        self._last_plan_pts = None
+        self._last_plan_len = 0.0
+        self._obstacle_pausing = False
+        self._obstacle_last_announce_time = 0.0
+        self._obstacle_announced_session = -1
+        self._nav_min_dist_remaining = None
+        self._nav_last_recoveries = 0
         self._map_occ_cells = []
         self._map_half_res = 0.025
         self._laser_tf_cached = None
@@ -307,6 +330,13 @@ class GmCommNode(Node):
         # ---- 参数: 语音串口 ----
         self.declare_parameter('voice_port', '/dev/ttyAMA0')       # 语音模块串口
         self.declare_parameter('voice_baudrate', 9600)             # 语音模块波特率
+        # ---- 参数: M07 USB 喇叭到位播报 ----
+        self.declare_parameter('m07_audio_enable', True)
+        self.declare_parameter('m07_audio_device', 'plughw:CARD=Device,DEV=0')
+        self.declare_parameter('m07_audio_card', 'Device')
+        self.declare_parameter('m07_audio_volume', 100)
+        self.declare_parameter('m07_audio_dir', M07_AUDIO_DEFAULT_DIR)
+        self.declare_parameter('m07_obstacle_replan_enable', True)
 
         # 获取参数值
         self.device_id = self.get_parameter('device_id').value
@@ -346,6 +376,29 @@ class GmCommNode(Node):
         self.position_report_hz = declare_float_param(self, 'position_report_hz', 5.0)  # 上报频率
         self.voice_port = self.get_parameter('voice_port').value
         self.voice_baudrate = self.get_parameter('voice_baudrate').value
+        self.m07_audio_enable = bool(self.get_parameter('m07_audio_enable').value)
+        self.m07_audio_device = str(self.get_parameter('m07_audio_device').value)
+        self.m07_audio_card = str(self.get_parameter('m07_audio_card').value)
+        self.m07_audio_volume = int(self.get_parameter('m07_audio_volume').value)
+        self.m07_audio_dir = str(self.get_parameter('m07_audio_dir').value)
+        self.m07_stop_settle_sec = declare_float_param(self, 'm07_stop_settle_sec', 0.6)
+        self.fuqiang_x_min = declare_float_param(self, 'fuqiang_x_min', FUQIANG_X_MIN)
+        self.fuqiang_x_max = declare_float_param(self, 'fuqiang_x_max', FUQIANG_X_MAX)
+        self.fuqiang_y_min = declare_float_param(self, 'fuqiang_y_min', FUQIANG_Y_MIN)
+        self.fuqiang_y_max = declare_float_param(self, 'fuqiang_y_max', FUQIANG_Y_MAX)
+        self.home_announce_radius = declare_float_param(
+            self, 'home_announce_radius', HOME_ANNOUNCE_RADIUS)
+        self.m07_obstacle_replan_enable = bool(
+            self.get_parameter('m07_obstacle_replan_enable').value)
+        self.obstacle_replan_shift_m = declare_float_param(
+            self, 'obstacle_replan_shift_m', 0.50)
+        self.obstacle_dist_jump_m = declare_float_param(
+            self, 'obstacle_dist_jump_m', 0.45)
+        self.obstacle_replan_min_nav_sec = declare_float_param(
+            self, 'obstacle_replan_min_nav_sec', 1.2)
+        self.obstacle_replan_cooldown_sec = declare_float_param(
+            self, 'obstacle_replan_cooldown_sec', 15.0)
+        self._audio_lock = threading.Lock()
 
         # ---- 启动 GM 协议链路 (先于导航激活, 使设备尽快可被控制台发现) ----
         self.gm_link = None
@@ -367,11 +420,18 @@ class GmCommNode(Node):
         # 数据处理定时器
         self.process_timer = self.create_timer(0.01, self.process_gm_packets)  # 10ms
 
-        # 创建导航器
+        # 创建导航器（改为同线程异步检测，允许先启动 GM 上线，后续再启动 Nav2 导航节点）
         self.navigator = BasicNavigator()
-        self.get_logger().info("等待导航系统激活...")
-        self.navigator.waitUntilNav2Active()
-        self.get_logger().info("导航系统已激活")
+        self._nav2_ready = False
+        self._amcl_state_client = self.create_client(GetState, '/amcl/get_state')
+        self._bt_state_client = self.create_client(GetState, '/bt_navigator/get_state')
+        self._amcl_state_future = None
+        self._bt_state_future = None
+        self._amcl_active = False
+        self._bt_active = False
+        self._nav2_missing_ticks = 0
+        self._nav2_watch_timer = None
+        self.get_logger().info("GM 上线与导航已解耦：等待 Nav2 导航节点激活...")
 
         # TF监听器初始化
         self.buffer_ = Buffer()
@@ -390,6 +450,9 @@ class GmCommNode(Node):
             durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.map_sub = self.create_subscription(
             OccupancyGrid, '/map', self._on_map, map_qos)
+        # 订阅 Nav2 全局规划路径 /plan，用于检测前方堵死触发的大幅改道（如切桥绕行）
+        self.plan_sub = self.create_subscription(
+            Path, '/plan', self._on_global_plan, 10)
 
         # 定位健康检查 (1Hz): 定位/里程计链路异常时如实上报"故障"状态
         self.health_timer = self.create_timer(HEALTH_CHECK_PERIOD,
@@ -411,6 +474,9 @@ class GmCommNode(Node):
             self.get_logger().info(f"语音串口状态: {self.voice_serial.is_open}")
 
         self.send_voice_command(0x00, 0x01)  # 发送语音指令1
+        self._init_m07_audio()
+        self._play_m07_wav_async('car_online.wav', '智能车已上线', delay_sec=0.0, require_idle=False)
+        self._start_nav2_watcher()
         self.get_logger().info(
             "GM 通信节点已启动 (设备ID=0x%02X, 端口=%d, 地图=%.2fx%.2fm, 偏移=(%.2f,%.2f), 村落倒车=%s, 返航倒车回P=%s@(%.2f,%+.2f), 地图虚拟后防撞=%s)"
             % (self.device_id, self.gm_port, self.map_width, self.map_height,
@@ -496,6 +562,9 @@ class GmCommNode(Node):
                         "设备离线: 0x%02X %s (%s) — 若频繁出现请检查网络/用 static_peers"
                         % (d.id, d.name, d.ip))
                     continue
+                if item[0] == '__resume_after_obstacle__':
+                    self._resume_after_obstacle(item[1])
+                    continue
                 pkt, from_ip = item
                 self.dispatch_packet(pkt, from_ip)
             except Exception as e:
@@ -517,11 +586,14 @@ class GmCommNode(Node):
             self.on_return_base(pkt)
         elif control == Control.START_DEVICE:
             # 启停门控: "启动设备" -> 放行导航任务(幂等: 重复启动直接再 ACK)
+            was_enabled = self._remote_enabled
             if self.remote_gate:
                 self._remote_enabled = True
                 self.set_status(DEV_STATUS_RUNNING)
             self.send_ack(pkt, Control.START_DEVICE)
             self.get_logger().info("收到启动指令, 进入运行状态 (门控已放行)")
+            if not was_enabled or not self.remote_gate:
+                self._play_m07_wav_async('car_started.wav', '智能车已启动', delay_sec=0.0, require_idle=False)
         elif control == Control.STOP_DEVICE:
             # 启停门控: "关闭设备" -> 收回门控 + 取消当前导航回待机(幂等)
             if self.remote_gate:
@@ -564,6 +636,10 @@ class GmCommNode(Node):
             self.send_nack(pkt, pkt.control, ERR_BAD_PARAM)
             self.get_logger().warning("坐标指令超出地图范围: (%.2f, %.2f)" % (map_x, map_y))
             return
+        if not self._nav2_ready:
+            self.send_nack(pkt, pkt.control, ERR_BUSY)
+            self.get_logger().warning("Nav2 导航节点尚未上线，拒绝导航指令")
+            return
         if not self.tf_available():
             self.send_nack(pkt, pkt.control, ERR_BUSY)
             self.get_logger().error("map->base_footprint 不可用，拒绝导航指令")
@@ -580,6 +656,13 @@ class GmCommNode(Node):
             self.send_voice_command(0x00, 0x07)  # 语音：出发去青山村
         elif name == '石桥村':
             self.send_voice_command(0x00, 0x08)  # 语音：出发去石桥村
+        if self._in_fuqiang_zone(target_x, target_y):
+            self._play_m07_wav_async('goto_fuqiang.wav', '正在前往富强镇', delay_sec=0.0, require_idle=False)
+        elif math.hypot(target_x - POINT_HOME[0], target_y - POINT_HOME[1]) <= self.home_announce_radius:
+            pose = self.get_current_pose()
+            near_home = pose is not None and math.hypot(pose[0] - POINT_HOME[0], pose[1] - POINT_HOME[1]) <= 0.4
+            if not near_home:
+                self._play_m07_wav_async('return_home.wav', '正在返回基站', delay_sec=0.0, require_idle=False)
         self.get_logger().info(
             f"小车执行导航到目标点 ({target_x:.2f}, {target_y:.2f}) 任务点={name}")
         self.navigate_to_goal(target_x, target_y)
@@ -593,6 +676,10 @@ class GmCommNode(Node):
             self.get_logger().warning(
                 "设备未启动(等待控制台\"启动设备\"), 拒绝返航指令")
             return
+        if not self._nav2_ready:
+            self.send_nack(pkt, pkt.control, ERR_BUSY)
+            self.get_logger().warning("Nav2 导航节点尚未上线，拒绝返航指令")
+            return
         if not self.tf_available():
             self.send_nack(pkt, pkt.control, ERR_BUSY)
             self.get_logger().error("map->base_footprint 不可用，拒绝返航指令")
@@ -605,6 +692,7 @@ class GmCommNode(Node):
         near_home = pose is not None and abs(pose[0]) <= 0.4 and abs(pose[1]) <= 0.4
         if not near_home:
             self.send_voice_command(0x00, 0x09)  # 语音：开始返航
+            self._play_m07_wav_async('return_home.wav', '正在返回基站', delay_sec=0.0, require_idle=False)
         self.get_logger().info("结束任务，开始返航")
         self.navigate_to_goal(POINT_HOME[0], POINT_HOME[1])
         self.send_ack(pkt, pkt.control)
@@ -940,6 +1028,9 @@ class GmCommNode(Node):
         Nav2 无法规划与恢复 -> 导航必然失败。本节点不介入底层控制,
         只把该状态如实上报给控制台。
         """
+        if not self._nav2_ready:
+            self._tf_fail_count = 0
+            return
         try:
             self.buffer_.lookup_transform('map', 'base_footprint',
                                           rclpy.time.Time(seconds=0),
@@ -1065,6 +1156,361 @@ class GmCommNode(Node):
             self.get_logger().error(f"发送语音指令失败: {e}")
             return False
 
+    def _init_m07_audio(self):
+        """初始化 M07 USB 声卡播报音量。"""
+        if not self.m07_audio_enable:
+            return
+        try:
+            vol = max(0, min(100, self.m07_audio_volume))
+            res = subprocess.run(
+                ['amixer', '-c', self.m07_audio_card, 'sset', 'Speaker', f'{vol}%', 'unmute'],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=2,
+            )
+            if res.returncode == 0:
+                self.get_logger().info(
+                    f"M07 语音播报已就绪: device={self.m07_audio_device}, 音量={vol}%, "
+                    f"富强镇范围=([{self.fuqiang_x_min:.2f},{self.fuqiang_x_max:.2f}], "
+                    f"[{self.fuqiang_y_min:.2f},{self.fuqiang_y_max:.2f}])"
+                )
+            else:
+                self.get_logger().warning(
+                    f"M07 声卡 ({self.m07_audio_card}) 暂未就绪，将在到位播报时自动重试"
+                )
+        except Exception as e:
+            self.get_logger().warning(f"初始化 M07 音量失败: {e}")
+
+    def _in_fuqiang_zone(self, x, y):
+        """判断车体坐标 (x, y) 是否落在富强镇（小镇）区域内。"""
+        return (self.fuqiang_x_min <= x <= self.fuqiang_x_max and
+                self.fuqiang_y_min <= y <= self.fuqiang_y_max)
+
+    def _start_nav2_watcher(self):
+        """在主执行器线程用 1Hz 定时器异步监听 Nav2 上线/重启（避免跨线程 spin 冲突）。"""
+        if self._nav2_watch_timer is None:
+            self._nav2_watch_timer = self.create_timer(1.0, self._check_nav2_ready)
+
+    def _check_nav2_ready(self):
+        """1Hz 异步检测 amcl + bt_navigator 均进入 active 且 TF 可用。"""
+        try:
+            amcl_srv = self._amcl_state_client.service_is_ready()
+            bt_srv = self._bt_state_client.service_is_ready()
+            if not self._nav2_ready:
+                if not (amcl_srv and bt_srv):
+                    self._amcl_active = False
+                    self._bt_active = False
+                    self._amcl_state_future = None
+                    self._bt_state_future = None
+                    return
+
+                # 收集已完成的异步状态查询
+                if self._amcl_state_future is not None and self._amcl_state_future.done():
+                    try:
+                        res = self._amcl_state_future.result()
+                        self._amcl_active = (res is not None and res.current_state.label == 'active')
+                    except Exception:
+                        self._amcl_active = False
+                    self._amcl_state_future = None
+
+                if self._bt_state_future is not None and self._bt_state_future.done():
+                    try:
+                        res = self._bt_state_future.result()
+                        self._bt_active = (res is not None and res.current_state.label == 'active')
+                    except Exception:
+                        self._bt_active = False
+                    self._bt_state_future = None
+
+                # 发起未激活节点的异步查询（不阻塞、不调用全局 executor）
+                if not self._amcl_active and self._amcl_state_future is None:
+                    self._amcl_state_future = self._amcl_state_client.call_async(GetState.Request())
+                if not self._bt_active and self._bt_state_future is None:
+                    self._bt_state_future = self._bt_state_client.call_async(GetState.Request())
+
+                if self._amcl_active and self._bt_active and self.tf_available():
+                    self._nav2_ready = True
+                    self._nav2_missing_ticks = 0
+                    self.get_logger().info("Nav2 导航节点已激活就绪（amcl/bt_navigator=active 且 TF 可用）！")
+                    self._play_m07_wav_async(
+                        'nav_online.wav',
+                        '智能车导航节点已上线',
+                        delay_sec=0.0,
+                        require_idle=False,
+                    )
+            else:
+                if not (amcl_srv and bt_srv):
+                    self._nav2_missing_ticks += 1
+                    if self._nav2_missing_ticks >= 3:
+                        self._nav2_ready = False
+                        self._amcl_active = False
+                        self._bt_active = False
+                        self._amcl_state_future = None
+                        self._bt_state_future = None
+                        self.get_logger().warning("检测到 Nav2 导航节点已离线，等待重新上线...")
+                else:
+                    self._nav2_missing_ticks = 0
+        except Exception as e:
+            self.get_logger().warning(f"Nav2 上线监测异常: {e}")
+
+    def _play_m07_wav_async(self, filename, label, delay_sec=None, require_idle=True, on_done=None):
+        """在后台线程通过 M07 自带喇叭播报 WAV（到达类播报默认等待停稳并检查空闲）。"""
+        if not self.m07_audio_enable:
+            if on_done is not None:
+                on_done()
+            return
+        wav_path = os.path.join(self.m07_audio_dir, filename)
+        if not os.path.isfile(wav_path):
+            self.get_logger().error(f"M07 播报音频不存在: {wav_path}")
+            if on_done is not None:
+                on_done()
+            return
+        wait_sec = self.m07_stop_settle_sec if delay_sec is None else float(delay_sec)
+
+        def _worker():
+            try:
+                if wait_sec > 0:
+                    time.sleep(wait_sec)
+                if require_idle and (self.navigating or self.reversing):
+                    self.get_logger().info(f"小车已开始新任务，取消滞后播报: {label}")
+                    return
+                with self._audio_lock:
+                    vol = max(0, min(100, self.m07_audio_volume))
+                    subprocess.run(
+                        ['amixer', '-c', self.m07_audio_card, 'sset', 'Speaker', f'{vol}%', 'unmute'],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=2,
+                    )
+                    res = subprocess.run(
+                        ['aplay', '-q', '-D', self.m07_audio_device, wav_path],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.PIPE,
+                        timeout=15,
+                    )
+                    if res.returncode == 0:
+                        self.get_logger().info(f"M07 语音播报完成: {label}")
+                    else:
+                        err = res.stderr.decode('utf-8', errors='ignore').strip()
+                        self.get_logger().error(f"M07 语音播报失败 ({label}): {err}")
+            except Exception as e:
+                self.get_logger().error(f"M07 语音播报异常 ({label}): {e}")
+            finally:
+                if on_done is not None:
+                    try:
+                        on_done()
+                    except Exception:
+                        pass
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    @staticmethod
+    def _sample_path_points(poses, n=15):
+        """沿路径弧长均匀采样 n 个 (x, y) 点并返回 (points, total_length)。"""
+        if not poses or len(poses) < 2:
+            return None, 0.0
+        raw = [(p.pose.position.x, p.pose.position.y) for p in poses]
+        cum = [0.0]
+        for i in range(1, len(raw)):
+            d = math.hypot(raw[i][0] - raw[i - 1][0], raw[i][1] - raw[i - 1][1])
+            cum.append(cum[-1] + d)
+        total = cum[-1]
+        if total < 0.35:
+            return None, total
+        pts = []
+        j = 0
+        for k in range(n):
+            target_s = total * k / (n - 1)
+            while j < len(cum) - 2 and cum[j + 1] < target_s:
+                j += 1
+            seg = cum[j + 1] - cum[j]
+            if seg <= 1e-9:
+                pts.append(raw[j])
+            else:
+                t = max(0.0, min(1.0, (target_s - cum[j]) / seg))
+                pts.append((
+                    raw[j][0] + t * (raw[j + 1][0] - raw[j][0]),
+                    raw[j][1] + t * (raw[j + 1][1] - raw[j][1]),
+                ))
+        return pts, total
+
+    @staticmethod
+    def _mid_path_deviation(new_pts, old_pts):
+        """计算新路径中段 (20%~80%) 到旧路径最近点的最大横向偏移距离（抗前进纵漂）。"""
+        if not new_pts or not old_pts or len(new_pts) < 5:
+            return 0.0
+        mid = new_pts[2:-2]
+        max_dev = 0.0
+        for px, py in mid:
+            dmin = min(math.hypot(px - qx, py - qy) for qx, qy in old_pts)
+            if dmin > max_dev:
+                max_dev = dmin
+        return max_dev
+
+    def _on_global_plan(self, msg):
+        """监听 Nav2 全局路径 /plan，检测到因路堵死触发的大幅改道时，停车播报并在播完后继续。"""
+        if not (self.m07_audio_enable and self.m07_obstacle_replan_enable and
+                self.navigating and not self.reversing and not self.escaping and
+                not self._obstacle_pausing and self.active_goal_pose is not None):
+            return
+        pts, plen = self._sample_path_points(msg.poses)
+        if pts is None:
+            return
+        # 仅接受终点与当前激活目标一致的路径，防止混入旧目标残留路径
+        gx = self.active_goal_pose.pose.position.x
+        gy = self.active_goal_pose.pose.position.y
+        if math.hypot(pts[-1][0] - gx, pts[-1][1] - gy) > 0.35:
+            return
+
+        if self._last_plan_pts is None:
+            self._last_plan_pts = pts
+            self._last_plan_len = plen
+            return
+
+        prev_pts = self._last_plan_pts
+        prev_len = self._last_plan_len
+        max_dev = self._mid_path_deviation(pts, prev_pts)
+        self._last_plan_pts = pts
+        self._last_plan_len = plen
+
+        if max_dev >= 0.20:
+            self.get_logger().info(
+                f"[/plan监测] 中段最大偏离={max_dev:.2f}m, 长度 {prev_len:.2f}m->{plen:.2f}m"
+            )
+        if (self._can_trigger_obstacle_announce() and
+                plen > 0.60 and plen > prev_len + 0.20 and
+                max_dev >= self.obstacle_replan_shift_m):
+            self._trigger_obstacle_pause_and_announce(
+                f"全局路径改道(中段最大偏离={max_dev:.2f}m, 长度 {prev_len:.2f}m->{plen:.2f}m)"
+            )
+
+    def _can_trigger_obstacle_announce(self):
+        """判断是否满足障碍重规划语音播报的前置条件（非倒车、过起步缓冲、未重复、过冷却）。"""
+        if not (self.m07_audio_enable and self.m07_obstacle_replan_enable and
+                self.navigating and not self.reversing and not self.escaping and
+                not self._obstacle_pausing and self.active_goal_pose is not None):
+            return False
+        now = time.time()
+        if (now - self._nav_start_time) < self.obstacle_replan_min_nav_sec:
+            return False
+        if self._obstacle_announced_session == self._nav_session_id:
+            return False
+        if (now - self._obstacle_last_announce_time) < self.obstacle_replan_cooldown_sec:
+            return False
+        return True
+
+    def _check_obstacle_feedback(self, feedback):
+        """在 check_nav_status 中仅监测真正的无路可走大绕行（剩余路径突增 >= 0.45m），过滤局部避让抖动。"""
+        if feedback is None:
+            return
+        dist_rem = getattr(feedback, 'distance_remaining', None)
+        if dist_rem is None or dist_rem <= 0.25:
+            return
+
+        if self._nav_min_dist_remaining is None:
+            self._nav_min_dist_remaining = dist_rem
+        elif dist_rem < self._nav_min_dist_remaining:
+            self._nav_min_dist_remaining = dist_rem
+        else:
+            jump = dist_rem - self._nav_min_dist_remaining
+            if jump >= self.obstacle_dist_jump_m and dist_rem > 0.60:
+                if self._can_trigger_obstacle_announce():
+                    self._trigger_obstacle_pause_and_announce(
+                        f"此路不通改道绕行({self._nav_min_dist_remaining:.2f}m->{dist_rem:.2f}m, +{jump:.2f}m)"
+                    )
+                    return
+
+    def _trigger_obstacle_pause_and_announce(self, reason):
+        """合法暂停 Nav2 -> 停稳播报“前方发现障碍，正在重新规划路线” -> 播完切回主线程重发目标。"""
+        self._obstacle_pausing = True
+        self._obstacle_last_announce_time = time.time()
+        self._obstacle_announced_session = self._nav_session_id
+        session_id = self._nav_session_id
+
+        # 先停监控定时器再 cancelTask，避免被 check_nav_status 误判为导航失败
+        if self.nav_monitor_timer and not self.nav_monitor_timer.is_canceled():
+            self.nav_monitor_timer.cancel()
+        try:
+            self.navigator.cancelTask()
+        except Exception as e:
+            self.get_logger().warning(f"障碍暂停取消当前 Nav2 任务异常: {e}")
+        if self.cmd_vel_pub is not None:
+            self.cmd_vel_pub.publish(Twist())
+
+        self.get_logger().info(
+            f"前方发现障碍（{reason}）：已停车播报语音，播报结束后按新规划路线继续前进"
+        )
+        self._play_m07_wav_async(
+            'obstacle_replan.wav',
+            '前方发现障碍，正在重新规划路线',
+            delay_sec=0.0,
+            require_idle=False,
+            on_done=lambda: self.data_queue.put(('__resume_after_obstacle__', session_id)),
+        )
+
+    def _resume_after_obstacle(self, session_id):
+        """主线程回调：障碍语音播报结束后，用原目标重新下发 goToPose 沿新路线出发。"""
+        if (session_id != self._nav_session_id or not self.navigating or
+                not self._obstacle_pausing or self.active_goal_pose is None):
+            return
+        self._obstacle_pausing = False
+        self._last_plan_pts = None
+        self._last_plan_len = 0.0
+        self._nav_min_dist_remaining = None
+        self._nav_last_recoveries = 0
+        self._nav_start_time = time.time()
+        self.active_goal_pose.header.stamp = self.navigator.get_clock().now().to_msg()
+        self.navigator.goToPose(self.active_goal_pose)
+        self.start_nav_monitoring()
+        self.get_logger().info("障碍播报结束，已重新下发导航目标沿新路线前进")
+        if self.nav_goal is not None:
+            gx, gy = self.nav_goal
+            if math.hypot(gx - POINT_HOME[0], gy - POINT_HOME[1]) <= self.home_announce_radius:
+                self._play_m07_wav_async(
+                    'replan_done_home.wav',
+                    '新路线规划完成，正在返回基站',
+                    delay_sec=0.0,
+                    require_idle=False,
+                )
+            elif self._in_fuqiang_zone(gx, gy):
+                self._play_m07_wav_async(
+                    'replan_done_fuqiang.wav',
+                    '新路线规划完成，继续前往富强镇',
+                    delay_sec=0.0,
+                    require_idle=False,
+                )
+            else:
+                self._play_m07_wav_async(
+                    'replan_done_generic.wav',
+                    '新路线规划完成，继续前行',
+                    delay_sec=0.0,
+                    require_idle=False,
+                )
+
+    def _announce_arrival_m07(self, pose, goal):
+        """导航成功彻底停稳后，按区域判定通过 M07 播报到达语音。"""
+        if not self.m07_audio_enable or goal is None:
+            return
+        gx, gy = goal
+        goal_dist_home = math.hypot(gx - POINT_HOME[0], gy - POINT_HOME[1])
+        pose_dist_home = (
+            math.hypot(pose[0] - POINT_HOME[0], pose[1] - POINT_HOME[1])
+            if pose is not None else float('inf')
+        )
+        is_home = (goal_dist_home <= self.home_announce_radius or
+                   pose_dist_home <= self.home_announce_radius)
+
+        if is_home:
+            self._play_m07_wav_async('arrive_home.wav', '智能车已到达基站')
+            return
+
+        in_fuqiang_pose = pose is not None and self._in_fuqiang_zone(pose[0], pose[1])
+        in_fuqiang_goal = (
+            self._in_fuqiang_zone(gx, gy) and
+            (pose is None or math.hypot(pose[0] - gx, pose[1] - gy) <= 0.25)
+        )
+        if in_fuqiang_pose or in_fuqiang_goal:
+            self._play_m07_wav_async('arrive_fuqiang.wav', '已到达富强镇')
+
     # ------------------------------------------------------------------ #
     #  位置上报
     # ------------------------------------------------------------------ #
@@ -1087,6 +1533,8 @@ class GmCommNode(Node):
 
     def publish_tf_odom(self):
         """从TF获取位置并上报 POSITION_REPORT"""
+        if not self._nav2_ready:
+            return
         try:
             # 获取map到base_footprint的变换
             result = self.buffer_.lookup_transform('map', 'base_footprint',
@@ -1125,6 +1573,13 @@ class GmCommNode(Node):
         self.nav_goal = (x, y)            # 语义目标（石桥记录中心点）
         self.nav_completed = False
         self.nav_retry_count = 0
+        self._nav_session_id += 1
+        self._nav_start_time = time.time()
+        self._last_plan_pts = None
+        self._last_plan_len = 0.0
+        self._nav_min_dist_remaining = None
+        self._nav_last_recoveries = 0
+        self._obstacle_pausing = False
         if self.retry_timer is not None and not self.retry_timer.is_canceled():
             self.retry_timer.cancel()
         if self.escaping:
@@ -1595,6 +2050,7 @@ class GmCommNode(Node):
                 self.get_logger().info(
                     f"剩余距离: {feedback.distance_remaining:.2f}米",
                     throttle_duration_sec=1.0)
+            self._check_obstacle_feedback(feedback)
             return
 
         # 导航完成
@@ -2421,6 +2877,8 @@ class GmCommNode(Node):
             self.get_logger().info("停止导航状态监控")
         # 到达位姿记录：用于核对停车偏差（仅成功到达时打）
         if self.nav_completed and self.nav_goal is not None:
+            if self.cmd_vel_pub is not None:
+                self.cmd_vel_pub.publish(Twist())
             pose = self.get_current_pose()
             if pose is not None:
                 gx, gy = self.nav_goal
@@ -2429,6 +2887,7 @@ class GmCommNode(Node):
                     f"偏差=({pose[0]-gx:+.3f},{pose[1]-gy:+.3f}) "
                     f"距离={math.hypot(pose[0]-gx, pose[1]-gy):.3f}m "
                     f"yaw={math.degrees(pose[2]):.1f}deg")
+            self._announce_arrival_m07(pose, self.nav_goal)
         self.nav_completed = False
         if self.retry_timer is not None and not self.retry_timer.is_canceled():
             self.retry_timer.cancel()
@@ -2458,6 +2917,12 @@ class GmCommNode(Node):
         self.reverse_trim_stall_ticks = 0
         self.reverse_trim_boost = 0.0
         self.reverse_post_long_trimmed = False
+        self._nav_session_id += 1
+        self._obstacle_pausing = False
+        self._last_plan_pts = None
+        self._last_plan_len = 0.0
+        self._nav_min_dist_remaining = None
+        self._nav_last_recoveries = 0
         self.stop_tf_publishing()
         self.navigating = False
 

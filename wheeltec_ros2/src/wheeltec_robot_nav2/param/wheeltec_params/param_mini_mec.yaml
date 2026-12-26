@@ -177,9 +177,9 @@ controller_server:
         critical_weight: 50.0 #v2.6: 30.0->50.0 强化临界避障惩罚，拒绝蹭白色栅栏底座
         consider_footprint: true #是否使用点成本（如果机器人是圆形的或者计算能力低）或计算 SE2 足迹成本
         collision_cost: 10000.0 #应用于轨迹中真实碰撞的成本。
-        collision_margin_distance: 0.045 #v2.9.13: 0.06->0.045 双侧给52cm斜桥让出3cm净空减少Optimizer fail，仍高于早期3cm且保留critical_weight=50
+        collision_margin_distance: 0.055 #v2.9.18: 0.045->0.055 配合消除168deg自遮挡幽灵点，温和加厚1cm防擦边余量，仍低于0.06保52cm斜桥顺畅
         near_goal_distance: 0.15 #v2.5: 0.28->0.15 避免在0.24m围栏外侧误放松避障
-        cost_scaling_factor: 8.0
+        cost_scaling_factor: 6.5 #v2.9.18: 8.0->6.5 与local_costmap同步温和增厚局部排斥梯度，减少过弯/栏杆擦边
         inflation_radius: 0.25   #与 local_costmap 膨胀层保持一致
 
       PreferForwardCritic: #激励机器人前进，而不是后退
@@ -239,7 +239,7 @@ local_costmap:
       plugins: ["voxel_layer", "inflation_layer"] #v2.6.1: 仅用实时体素层+膨胀层（去除static_layer避免5cm静态像素覆盖P点车尾足迹导致起步死锁）
       inflation_layer:                             #膨胀层参数
         plugin: "nav2_costmap_2d::InflationLayer"  #膨胀层插件。
-        cost_scaling_factor: 8.0   # 与 MPPI ObstaclesCritic 保持一致
+        cost_scaling_factor: 6.5   # v2.9.18: 8.0->6.5 温和增厚局部膨胀梯度防擦边（不动global_costmap保持优先富强镇斜桥）
         inflation_radius: 0.25   # 从 0.70m 回调至 0.25m，避免 60cm 栏杆触发 MPPI 全碰撞
       voxel_layer:
         plugin: "nav2_costmap_2d::VoxelLayer"      #体素层插件。

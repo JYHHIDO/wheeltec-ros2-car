@@ -827,6 +827,25 @@ ssh -t wheeltec@192.168.5.200 "/home/wheeltec/run_gm_logged.sh"
       - 车端前置备份 `/home/wheeltec/backup_gm_comm_node_20261222_v2916.py`（`23f4f036`）；`my_app` 1.26 s 编译完成，Docker `ros2` 静态校验通过（`DOCKER_STATIC_VERIFY_V2917_OK`，`ZERO_ROS_NODES_RUNNING`，`src`/`build`/`install` MD5 全一致），已 `sync` 落盘，双黄金备份完好。
     - **快速回滚至 `v2.9.16`**：
       `cp -a /home/wheeltec/backup_gm_comm_node_20261222_v2916.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && /home/wheeltec/build_my_app.sh && sync`
+  - **2026-12-23 ~ 2026-12-25 运维与网络加固（无导航核心算法改动）**：
+    - `2026-12-23`：排查导航启动被同局域网另一台 `LD06 + Cartographer` 机器 `ROS_DOMAIN_ID=0` 串台刷屏，统一在小车 `run_nav2_logged.sh`、`run_gm_logged.sh` 及容器 `/root/.bashrc`、`/etc/profile.d/ros_domain_id.sh` 配置默认 `ROS_DOMAIN_ID=42`（均已备份）；用户同日/次日在 `gm_comm_node.py` 集成 M07 USB 喇叭全流程语音播报与障碍改道播报。
+    - `2026-12-25`：同步更新本机 `~/wheeltec_rviz2_ws/setup_env.sh` 适配 `ROS_DOMAIN_ID=42`、RTPS 端口 `17910..17950` 与 `interfaceWhiteList` 避开 `FlClash`/`tailscale0`；车端关闭 `wlan0` Wi-Fi 省电模式并持久化至 `/etc/NetworkManager/conf.d/99-wifi-powersave-off.conf`。
+  - **2026-12-26 21:16 `v2.9.18` 消除雷达左后角 168° 自遮挡幽灵点 + 局部温和防擦边 + 倒车自适应提前刹停 + 恢复对齐黄金图（Tag `v2.9.18-bigmap-lidar-mask-brake-tuning`）**：
+    - **前置实车与实测诊断（`2026-12-26 20:40 / 21:03` 日志 + 实时 `/scan` 30 帧扫描）**：
+      - 实时 `/scan` 抓到雷达角 `168.0°~169.3°`（driver azimuth `190.7°~192.0°`，漏在 `18800` 屏蔽上限外 `4°`）在 ~80% 帧出现 `0.151~0.197 m` 近距点，映射至 `base_footprint=(-0.128,+0.116)` 贴死足迹左后角（净空 `0.000 m`），引发 `11× Optimizer fail`、`5× Backup` 秒报 `Collision Ahead` 并迫使车身往右侧栏杆挤；
+      - `local_costmap` / `ObstaclesCritic` 维持 `cost_scaling_factor=8.0` + `collision_margin_distance=0.045 m` 时过弯偶有轻微擦边；
+      - 富强镇倒车触发刹停时 `剩余=0.9~1.1 cm`，但在 `REVERSE_BRAKE_LEAD_SEC=0.22 s` 下停稳后仍多溜 `1.5~2.9 cm`；
+      - `21:02` 新扫地图 `d1a426eb` 漏扫基站右侧传送带（0 像素）且残留 21 个空地噪点、富强镇后墙偏前约 5 cm。
+    - **本次车端四项改动（含用户 M07 语音播报与改道播报同步入库）**：
+      1. [wheeltec_param.yaml](file:///home/kekeke/桌面/Git-ROS/wheeltec_ros2/src/turn_on_wheeltec_robot/config/wheeltec_param.yaml)（新 MD5：`1e205f4ca802f63d455ea886d9f8dc3d`）：`x10.angle_disable_max: [18800, 22200] → [19400, 22200]`，彻底屏蔽左后角铜柱 `168.0°~169.3°` 0 cm 自遮挡幽灵点（保留 `194°~213°` 左后开阔视野）；
+      2. [param_mini_mec.yaml](file:///home/kekeke/桌面/Git-ROS/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml)（新 MD5：`00c783348b1676db465670c21fe30ba1`）：`ObstaclesCritic.collision_margin_distance: 0.045 → 0.055`，`ObstaclesCritic` 与 `local_costmap.inflation_layer` 的 `cost_scaling_factor: 8.0 → 6.5`（不动 `global_costmap` `0.18/16.0`，保持空桥 100% 优先直走富强镇斜桥）；
+      3. [gm_comm_node.py](file:///home/kekeke/桌面/Git-ROS/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py)（新 MD5：`4506c98ba09f486e37b2c22ab1161d1c`）：`REVERSE_BRAKE_LEAD_SEC: 0.22 → 0.45 s`（速度自适应提前刹停，抵消末速 `~0.04 m/s` 下约 1.8 cm 惯性滑行，不写死坐标）；
+      4. 地图恢复：先备份 `21:02` 地图至 `/home/wheeltec/backup_map_20261226_2102_d1a426eb/`（`d1a426eb`），再复制恢复对齐完整的黄金图 `bc1d9288`（原黄金目录未动）。
+    - **车端备份与校验**：
+      - 前置备份：`backup_wheeltec_param_20261226_v289.yaml`（`aaf854b7`）、`backup_param_mini_mec_20261226_v2916.yaml`（`63fb73a9`）、`backup_gm_comm_node_20261226_0a947321.py`（`0a947321`）、`backup_map_20261226_2102_d1a426eb/`（`d1a426eb`）；
+      - `my_app` `--symlink-install` 编译完成，Docker `ros2` 静态校验通过（`DOCKER_STATIC_VERIFY_V2918_OK`，`ZERO_ROS_NODES_RUNNING`，已 `sync` 落盘，双黄金备份完好）。
+    - **快速回滚至 `v2.9.18` 前状态**：
+      `cp -a /home/wheeltec/backup_wheeltec_param_20261226_v289.yaml /home/wheeltec/wheeltec_ros2/src/turn_on_wheeltec_robot/config/wheeltec_param.yaml && cp -a /home/wheeltec/backup_param_mini_mec_20261226_v2916.yaml /home/wheeltec/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml && cp -a /home/wheeltec/backup_gm_comm_node_20261226_0a947321.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && cp /home/wheeltec/backup_map_20261226_2102_d1a426eb/WHEELTEC.* /home/wheeltec/wheeltec_ros2/src/wheeltec_robot_nav2/map/ && sync`
 
 ---
 

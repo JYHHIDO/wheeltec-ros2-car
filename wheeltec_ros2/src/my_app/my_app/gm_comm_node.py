@@ -105,7 +105,7 @@ M07_AUDIO_DEFAULT_DIR = "/home/wheeltec/wheeltec_ros2/src/my_app/audio"
 # 倒车入库参数（v2.8 默认对石桥村、青山村、基站 P 全部启用开阔处掉头朝外 + 直线倒车入库）：
 # 先到目标/返航点正前方开阔处对正朝外，再直线倒车进入中心，全程带实时激光后防撞保护。
 REVERSE_PRE_OFFSET = 0.43        # v2.8.5: 0.40->0.43m，基站 P 前方 43cm 开阔点 (0.43, +0.06)，确保 Nav2 12cm 到位圈全程保持在 x>=0.31m
-HOME_REVERSE_PRE_Y = 0.08        # v2.9.17: 0.06->0.08m，给右侧传送带多留2cm安全裕量，杜绝Nav2在10cm圈右沿(y=-0.024)交卷蹭传送带
+HOME_REVERSE_PRE_Y = 0.06        # v2.9.20: 0.08->0.06m 居中防偏左8.5cm，同时保留y<+0.005硬门禁与0.035m右侧急停护栏防蹭传送带
 HOME_CENTERLINE_Y = 0.01         # v2.8.4: 0.02->0.01m，既贴近基站中心提高回库精度，又保留 1cm 避让传送带裕量
 SHIQIAO_REVERSE_PRE_OFFSET = 0.38   # v2.8: 石桥村前 38cm 开阔广场 (1.68, -0.60)，净空 ~38cm
 QINGSHAN_REVERSE_PRE_OFFSET = 0.35  # v2.8: 青山村前 35cm 开阔处 (1.63, +0.65)，净空 ~37cm
@@ -254,6 +254,10 @@ class GmCommNode(Node):
         self._nav_start_time = 0.0
         self._last_plan_pts = None
         self._last_plan_len = 0.0
+        self._baseline_plan_pts = None
+        self._baseline_plan_len = 0.0
+        self._obstacle_plan_shift_hits = 0
+        self._obstacle_jump_since = None
         self._obstacle_pausing = False
         self._obstacle_last_announce_time = 0.0
         self._obstacle_announced_session = -1
@@ -1347,13 +1351,13 @@ class GmCommNode(Node):
         return max_dev
 
     def _on_global_plan(self, msg):
-        """监听 Nav2 全局路径 /plan，检测到因路堵死触发的大幅改道时，停车播报并在播完后继续。"""
+        """监听 Nav2 全局路径 /plan，仅在连续确认因路堵死触发的大幅改道时，停车播报并在播完后继续。"""
         if not (self.m07_audio_enable and self.m07_obstacle_replan_enable and
                 self.navigating and not self.reversing and not self.escaping and
                 not self._obstacle_pausing and self.active_goal_pose is not None):
             return
         pts, plen = self._sample_path_points(msg.poses)
-        if pts is None:
+        if pts is None or plen <= 0.60 or plen > 6.0:
             return
         # 仅接受终点与当前激活目标一致的路径，防止混入旧目标残留路径
         gx = self.active_goal_pose.pose.position.x
@@ -1361,27 +1365,37 @@ class GmCommNode(Node):
         if math.hypot(pts[-1][0] - gx, pts[-1][1] - gy) > 0.35:
             return
 
-        if self._last_plan_pts is None:
+        if self._baseline_plan_pts is None:
+            self._baseline_plan_pts = pts
+            self._baseline_plan_len = plen
             self._last_plan_pts = pts
             self._last_plan_len = plen
+            self._obstacle_plan_shift_hits = 0
             return
 
-        prev_pts = self._last_plan_pts
-        prev_len = self._last_plan_len
-        max_dev = self._mid_path_deviation(pts, prev_pts)
+        base_pts = self._baseline_plan_pts
+        base_len = self._baseline_plan_len
+        max_dev = self._mid_path_deviation(pts, base_pts)
         self._last_plan_pts = pts
         self._last_plan_len = plen
 
-        if max_dev >= 0.20:
+        # v2.9.20: 防抖——必须连续 >=2 次 1Hz 重规划持续确认改道(路径明显增长>=0.45m且中段偏离>=0.50m)，
+        # 过滤经过桥口/障碍边角时单帧闪烁误报
+        if plen > base_len + 0.45 and max_dev >= self.obstacle_replan_shift_m:
+            self._obstacle_plan_shift_hits += 1
             self.get_logger().info(
-                f"[/plan监测] 中段最大偏离={max_dev:.2f}m, 长度 {prev_len:.2f}m->{plen:.2f}m"
+                f"[/plan监测] 持续改道确认 {self._obstacle_plan_shift_hits}/2: "
+                f"中段最大偏离={max_dev:.2f}m, 长度 {base_len:.2f}m->{plen:.2f}m"
             )
-        if (self._can_trigger_obstacle_announce() and
-                plen > 0.60 and plen > prev_len + 0.20 and
-                max_dev >= self.obstacle_replan_shift_m):
-            self._trigger_obstacle_pause_and_announce(
-                f"全局路径改道(中段最大偏离={max_dev:.2f}m, 长度 {prev_len:.2f}m->{plen:.2f}m)"
-            )
+            if (self._obstacle_plan_shift_hits >= 2 and
+                    self._can_trigger_obstacle_announce()):
+                self._trigger_obstacle_pause_and_announce(
+                    f"全局路径改道(中段最大偏离={max_dev:.2f}m, 长度 {base_len:.2f}m->{plen:.2f}m)"
+                )
+        else:
+            self._obstacle_plan_shift_hits = 0
+            self._baseline_plan_pts = pts
+            self._baseline_plan_len = plen
 
     def _can_trigger_obstacle_announce(self):
         """判断是否满足障碍重规划语音播报的前置条件（非倒车、过起步缓冲、未重复、过冷却）。"""
@@ -1399,25 +1413,34 @@ class GmCommNode(Node):
         return True
 
     def _check_obstacle_feedback(self, feedback):
-        """在 check_nav_status 中仅监测真正的无路可走大绕行（剩余路径突增 >= 0.45m），过滤局部避让抖动。"""
+        """在 check_nav_status 中仅监测持续 >=1.2s 的真正无路可走大绕行，过滤单帧毛刺与>6m飞点。"""
         if feedback is None:
             return
         dist_rem = getattr(feedback, 'distance_remaining', None)
-        if dist_rem is None or dist_rem <= 0.25:
+        # v2.9.20: 过滤 <=0.25m 收尾段以及 >6.0m 的异常规划飞点（如22.10m单帧抖动）
+        if dist_rem is None or dist_rem <= 0.25 or dist_rem > 6.0:
             return
 
         if self._nav_min_dist_remaining is None:
             self._nav_min_dist_remaining = dist_rem
+            self._obstacle_jump_since = None
         elif dist_rem < self._nav_min_dist_remaining:
             self._nav_min_dist_remaining = dist_rem
+            self._obstacle_jump_since = None
         else:
             jump = dist_rem - self._nav_min_dist_remaining
-            if jump >= self.obstacle_dist_jump_m and dist_rem > 0.60:
-                if self._can_trigger_obstacle_announce():
+            min_jump = max(self.obstacle_dist_jump_m, 0.55)
+            if jump >= min_jump and dist_rem > 0.60:
+                now = time.monotonic()
+                if self._obstacle_jump_since is None:
+                    self._obstacle_jump_since = now
+                elif (now - self._obstacle_jump_since) >= 1.2 and self._can_trigger_obstacle_announce():
                     self._trigger_obstacle_pause_and_announce(
                         f"此路不通改道绕行({self._nav_min_dist_remaining:.2f}m->{dist_rem:.2f}m, +{jump:.2f}m)"
                     )
                     return
+            else:
+                self._obstacle_jump_since = None
 
     def _trigger_obstacle_pause_and_announce(self, reason):
         """合法暂停 Nav2 -> 停稳播报“前方发现障碍，正在重新规划路线” -> 播完切回主线程重发目标。"""
@@ -1455,6 +1478,10 @@ class GmCommNode(Node):
         self._obstacle_pausing = False
         self._last_plan_pts = None
         self._last_plan_len = 0.0
+        self._baseline_plan_pts = None
+        self._baseline_plan_len = 0.0
+        self._obstacle_plan_shift_hits = 0
+        self._obstacle_jump_since = None
         self._nav_min_dist_remaining = None
         self._nav_last_recoveries = 0
         self._nav_start_time = time.time()
@@ -1577,6 +1604,10 @@ class GmCommNode(Node):
         self._nav_start_time = time.time()
         self._last_plan_pts = None
         self._last_plan_len = 0.0
+        self._baseline_plan_pts = None
+        self._baseline_plan_len = 0.0
+        self._obstacle_plan_shift_hits = 0
+        self._obstacle_jump_since = None
         self._nav_min_dist_remaining = None
         self._nav_last_recoveries = 0
         self._obstacle_pausing = False
@@ -2012,15 +2043,15 @@ class GmCommNode(Node):
             if pose_now is not None:
                 gx, gy = self.reverse_pre_goal
                 pre_distance = math.hypot(pose_now[0] - gx, pose_now[1] - gy)
-                # v2.9.0 / v2.9.14 / v2.9.17: 返回基站 P 双边走廊接管 (0.015 <= y <= 0.13 且 x >= 0.34)，
-                # 配合 HOME_REVERSE_PRE_Y=0.08 居中对称，既严守基站中轴(+0.01)左侧避让传送带，又不漏接
+                # v2.9.20: 返回基站 P 收紧双边走廊 (0.015 <= y <= 0.085 且 x >= 0.34)，
+                # 配合 HOME_REVERSE_PRE_Y=0.06，既严守传送带硬防线(+0.015)又杜绝y=+0.127早接管导致偏左8.5cm
                 # v2.9.4: 村落(石桥村/青山村)早接管中轴对正门限收紧 0.05->0.025m(2.5cm)，
                 # 避免从左侧斜桥进村刚到 gx-4.7cm 就过早接管导致初始横偏 5~6cm、倒车歪斜贴障
                 # v2.9.12: 村落已正中对准中轴(|x-gx|<=2.5cm)且在预瞄点外侧开阔广场(距终<=56cm)时，
                 # 早接管半径放宽 0.12->0.16m，杜绝停在距预瞄14cm外干等50s（更深村内仍保持0.12m不放宽）
                 handoff_radius = 0.12
                 if self.reverse_goal == POINT_HOME:
-                    pre_pose_ready = (0.015 <= pose_now[1] <= 0.13 and pose_now[0] >= 0.34)
+                    pre_pose_ready = (0.015 <= pose_now[1] <= 0.085 and pose_now[0] >= 0.34)
                 else:
                     pre_pose_ready = (abs(pose_now[0] - gx) <= 0.025)
                     if pre_pose_ready:
@@ -2083,7 +2114,7 @@ class GmCommNode(Node):
                     # v2.9.17: 硬门禁——即使Nav2报SUCCEEDED，若已偏右(y<+0.005m)靠近传送带也绝不盲目倒车
                     home_right_unsafe = (pose[1] < 0.005)
                     pre_ok = (pre_distance <= 0.12 and
-                              0.015 <= pose[1] <= 0.14 and
+                              0.015 <= pose[1] <= 0.095 and
                               pose[0] >= 0.32)
                 else:
                     pre_ok = pre_distance <= 0.15
@@ -2921,6 +2952,10 @@ class GmCommNode(Node):
         self._obstacle_pausing = False
         self._last_plan_pts = None
         self._last_plan_len = 0.0
+        self._baseline_plan_pts = None
+        self._baseline_plan_len = 0.0
+        self._obstacle_plan_shift_hits = 0
+        self._obstacle_jump_since = None
         self._nav_min_dist_remaining = None
         self._nav_last_recoveries = 0
         self.stop_tf_publishing()

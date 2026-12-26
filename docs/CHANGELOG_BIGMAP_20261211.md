@@ -857,6 +857,22 @@ ssh -t wheeltec@192.168.5.200 "/home/wheeltec/run_gm_logged.sh"
       - 前置备份 `/home/wheeltec/backup_gm_comm_node_20261226_v2918.py`（`4506c98b`）；`my_app` `--symlink-install` 编译通过，Docker `ros2` 静态校验通过（`DOCKER_STATIC_VERIFY_V2919_OK`，全程零动轮，`NO_ROS_RUNNING`，已 `sync` 落盘，双黄金备份完好）。
     - **快速回滚至 `v2.9.18`**：
       `cp -a /home/wheeltec/backup_gm_comm_node_20261226_v2918.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && sync`
+  - **2026-12-26 22:11 `v2.9.20` 局部膨胀回调至实测最优甜点 + 障碍改道语音防抖 + 基站早接管走廊收紧防偏左（Tag `v2.9.20-bigmap-sweetspot-voice-debounce`）**：
+    - **前置实车复盘（`2026-12-26 21:42` 新图 `5119b408` 6 趟实测 [gm_20261226_214246.log](file:///home/kekeke/桌面/大图小车/车端日志同步/recommended/gm_20261226_214246.log) & [nav2_20261226_214252.log](file:///home/kekeke/桌面/大图小车/车端日志同步/recommended/nav2_20261226_214252.log)）**：
+      - `v2.9.19`（`REVERSE_BRAKE_LEAD_SEC=0.26s`）让 3 趟富强镇全部停在 `1.0~1.8 cm`，彻底消除多倒与二次补退；
+      - 但 `local 6.5 / collision_margin 0.055` 在 52 cm 窄桥偏厚，引发 `8× Optimizer fail + 2× Failed to make progress + 4× Backup`；
+      - `_check_obstacle_feedback()` 无防抖且未滤除 `>6 m` 飞点，导致 3 次经过桥口/边角单帧抖动（`1.10→2.08→1.08`、`0.74→22.10`、`1.12→3.50→0.96`）即误停误播；
+      - 基站早接管走廊上限 `y<=+0.13` 偏宽，第 2 趟回基站在 `y=+0.127` 提前接管导致最终偏左 `8.5 cm`。
+    - **本次改动（保留新图 `5119b408` 与雷达 168° 去鬼影 `wheeltec_param.yaml` `1e205f4c`）**：
+      1. [param_mini_mec.yaml](file:///home/kekeke/桌面/Git-ROS/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml)（新 MD5：`39ecdd79c4e85ed35fcbe690ed237c99`）：`ObstaclesCritic.collision_margin_distance: 0.055 → 0.045`，`ObstaclesCritic` 与 `local_costmap.inflation_layer` 的 `cost_scaling_factor: 6.5 → 8.0`（恢复 `v2.9.16` 0 卡顿最优甜点，配合 `168°` 去鬼影）；
+      2. [gm_comm_node.py](file:///home/kekeke/桌面/Git-ROS/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py)（新 MD5：`66b25ef714b0f5ae27c7bbd45bb95144`）：
+         - `_check_obstacle_feedback()` 滤除 `>6.0 m` 飞点，要求 `distance_remaining` 持续 `>=1.2 s` 维持 `+0.55 m` 以上绕行才播报；`_on_global_plan()` 引入基准路径 `_baseline_plan_pts`，要求连续 `>=2` 次 1 Hz 重规划持续确认改道（`+0.45 m` 且偏离 `>=0.50 m`）才播报；
+         - `HOME_REVERSE_PRE_Y: 0.08 → 0.06 m`，基站早接管走廊收紧至 `0.015 <= y <= 0.085`（兜底 `<= 0.095`），保留 `y < +0.005` 拒倒防撞传送带硬门禁与 `0.035 m` 右侧急停。
+    - **验证与落盘**：
+      - 离线 `test_v2920_suite.py` **6/6 全通**（单帧毛刺与 `22.10 m` 飞点 100% 过滤、真实堵桥 `>=1.2 s` 准确播报、`y=+0.127` 拒早接管、`y=-0.024 SUCCEEDED` 拒盲倒）；
+      - 车端前置备份 `backup_param_mini_mec_20261226_v2918.yaml`（`00c78334`）与 `backup_gm_comm_node_20261226_v2919.py`（`e34e69b1`）；`my_app` 编译完成，Docker 静态校验通过（`DOCKER_STATIC_VERIFY_V2920_OK`，`ZERO_ROS_NODES_RUNNING`，已 `sync` 落盘，双黄金备份完好）。
+    - **快速回滚至 `v2.9.19`**：
+      `cp -a /home/wheeltec/backup_param_mini_mec_20261226_v2918.yaml /home/wheeltec/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml && cp -a /home/wheeltec/backup_gm_comm_node_20261226_v2919.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && sync`
 
 ---
 

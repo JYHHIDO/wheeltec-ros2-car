@@ -890,6 +890,22 @@ ssh -t wheeltec@192.168.5.200 "/home/wheeltec/run_gm_logged.sh"
       - 车端前置备份 `/home/wheeltec/backup_gm_comm_node_20261229_v2920.py`（MD5 `66b25ef714b0f5ae27c7bbd45bb95144`）；`my_app` `--symlink-install` 1.44 s 编译通过，Docker `ros2` 静态校验通过（`DOCKER_STATIC_VERIFY_V2921_OK`，`src`/`build`/导入路径 MD5 全一致为 `9987d91a01df78c4dc2dd1d0668dd98f`，全程零动轮，已 `sync` 落盘，双黄金备份完好）。
     - **快速回滚至 `v2.9.20`**：
       `cp -a /home/wheeltec/backup_gm_comm_node_20261229_v2920.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && /home/wheeltec/build_my_app.sh && sync`
+  - **2026-12-30 09:34 `v2.9.22` 摆正 `align` 主动平滑减速 + 跨零 0.25s 停稳 + 修通基站/富强镇安全直出离位（Tag `v2.9.22-bigmap-align-smooth-decel-undock-fix`）**：
+    - **前置实车复盘（`2026-12-30 09:08` `v2.9.21` 实测 [gm_20261230_090848.log](file:///home/kekeke/桌面/大图小车/车端日志同步/recommended/gm_20261230_090848.log) & [nav2_20261230_090859.log](file:///home/kekeke/桌面/大图小车/车端日志同步/recommended/nav2_20261230_090859.log)）**：
+      - Plan A `/plan` 基准锁定正常（`2.21 m` / `2.22 m`）、0 误播报、M07 6/6 成功、返航基站停位 `3.1 cm / 0.4°`、`0× Failed to make progress`；
+      - 暴露 3 项具体问题：
+        1. `align` 阶段两趟均过冲目标（`-8.8°` 与 `+11.4°`）并来回拉锯打满 `12 s` 超时——根因是无条件用 `min_w (0.28~0.52 rad/s)` 覆盖了末端比例减速，且跨零无停顿清 STM32 PID 积分；
+        2. 基站 P 直出离位 `0.12 m/s` 叠加静起步滞后在 `0.80 s` 仅挪 `0.4 cm` 即被偏短的 `UNDOCK_STALL_WINDOW=0.8 s` 误掐断；
+        3. 富强镇直出时实时激光 `前=9.99 m` 完全畅通，但 `_calc_map_front_clearance()` 偏宽半宽 `0.140 m` + `lo_bx=CAR_FRONT_X-0.04` 把左前轮外侧墙像素 `body=(+0.133,+0.122)` 误判为 `图前=0.00 m`，导致跳过直出并诱发起步 `3× Optimizer fail + 1× Backup/Collision Ahead`。
+    - **本次仅改 [gm_comm_node.py](file:///home/kekeke/桌面/Git-ROS/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py)（新 MD5：`b7f2ff82706d7110bf9e5c2575a813fc`；Nav2 参数、雷达屏蔽、EKF 与地图零改动）**：
+      1. **`align` 主动平滑减速（不用惯性预测断电，适应不同地面摩擦）**：最高角速 `0.70`、比例增益 `1.2 * err`，正常转动中绝不强顶 `min_w` 让 STM32 速度环主动慢停；仅连续 `0.25 s` 转角 `<0.7°` 真卡停时才启用温和补推（`0.24` 起步、上限 `0.38`，快转/进窗/跨零即清零）；过冲跨零（避开 `±180°`）先停稳 `0.25 s` 清 STM32 积分残留再微修；
+      2. **修通基站 P 起步直出**：`UNDOCK_SPEED: 0.12 → 0.15 m/s`、`UNDOCK_STALL_WINDOW: 0.8 → 1.4 s`、`UNDOCK_MAX_MOVE_SEC: 2.2 → 2.6 s`；
+      3. **修通富强镇直出地图窄走廊**：`_calc_map_front_clearance()` 支持窄前向走廊参数，直出阶段传 `half_width=0.105 m`、`min_bx_offset=+0.02 m`（严格车头前沿前方且小于车半宽 `11.6 cm`，忽略车位侧墙像素，同时保留 0° 盲区实时激光 `0.32 m/0.18 m` 主防护与正前实障地图拦截）。
+    - **验证与落盘**：
+      - 离线单测 `test_v2922_suite.py` **8/8 全通**（`142°` 带 `0.20 s` 惯性滞后转向 `4.75 s` 停至 `+1.94°`、高静摩擦微调 `2.45 s`、`±180°` 跳变防误停、基站直出抗 `0.85 s` 起步滞后走满 `16.2 cm`、复现 `db47b839` 富强镇侧墙像素畅通且正前实障仍拦截）；
+      - 车端前置备份 `/home/wheeltec/backup_gm_comm_node_20261230_v2921.py`（MD5 `9987d91a01df78c4dc2dd1d0668dd98f`）；`my_app` 1.66 s 编译完成，Docker `ros2` 静态校验通过（`DOCKER_STATIC_VERIFY_V2922_OK`，`src`/`build`/导入路径 MD5 全一致为 `b7f2ff82706d7110bf9e5c2575a813fc`，全程零动轮，已 `sync` 落盘，双黄金备份完好）。
+    - **快速回滚至 `v2.9.21`**：
+      `cp -a /home/wheeltec/backup_gm_comm_node_20261230_v2921.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && /home/wheeltec/build_my_app.sh && sync`
 
 ---
 

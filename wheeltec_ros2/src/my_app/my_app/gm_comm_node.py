@@ -186,10 +186,12 @@ UNDOCK_MIN_MAP_FRONT_START = 0.25 # 允许直出离位的车头最小静态地�
 UNDOCK_FRONT_STOP_DIST = 0.18     # 直出过程中车头实时激光防撞急停阈值 (m)
 UNDOCK_MAP_FRONT_STOP_DIST = 0.15 # 直出过程中车头静态地图防撞急停阈值 (m)
 UNDOCK_DIST = 0.16                # 安全直出离位目标距离 (16cm)
-UNDOCK_SPEED = 0.12               # 安全直出速度 (m/s)
-UNDOCK_MAX_MOVE_SEC = 2.2         # 直出最大安全时限 (s)
-UNDOCK_STALL_WINDOW = 0.8         # 直出物理堵转判定窗口 (s)
+UNDOCK_SPEED = 0.15               # v2.9.22: 0.12->0.15m/s 加快带车斗静止起步破静摩擦（仍低于 Nav2 0.17m/s）
+UNDOCK_MAX_MOVE_SEC = 2.6         # v2.9.22: 2.2->2.6s 留足起步与 16cm 平稳直出时限
+UNDOCK_STALL_WINDOW = 1.4         # v2.9.22: 0.8->1.4s 对齐脱困段 1.3s 起步窗口，避免刚挪 0.4cm 误判堵转
 UNDOCK_STALL_MIN_PROGRESS = 0.012 # 直出窗口内最小有效位移 (1.2cm)
+UNDOCK_MAP_FRONT_HALF_WIDTH = 0.105  # v2.9.22: 直出静态地图仅查车头正前窄走廊(10.5cm<车半宽11.6cm)，不被车位侧墙误拦截
+UNDOCK_MAP_FRONT_BX_OFFSET = 0.02    # v2.9.22: 严格从车头前沿前方 +2cm 起算，不把轮旁侧墙算作正前障碍
 UNDOCK_POST_WAIT_SEC = 0.25       # 直出停稳后等待速度归零与定位稳定再交 Nav2 (s)
 
 # ========== 异常上报 (状态如实汇报, 不介入底层控制) ==========
@@ -234,6 +236,9 @@ class GmCommNode(Node):
         self.reverse_align_stall_yaw = None
         self.reverse_align_stall_ticks = 0
         self.reverse_align_boost = 0.0
+        self.reverse_align_stalled = False
+        self.reverse_align_prev_err = None
+        self.reverse_align_pause_ticks = 0
         self.reverse_trim_elapsed = 0.0
         self.reverse_trim_settle_ticks = 0
         self.reverse_trim_active = False
@@ -978,8 +983,10 @@ class GmCommNode(Node):
                         best = clr
         return best
 
-    def _calc_map_front_clearance(self, mx, my, yaw):
-        """v2.9.4: 计算车头(CAR_FRONT_X)距静态地图前方成簇障碍的最近净空(m)，用于脱困微进安全校验。"""
+    def _calc_map_front_clearance(self, mx, my, yaw,
+                                  half_width=REVERSE_MAP_REAR_HALF_WIDTH,
+                                  min_bx_offset=-0.04):
+        """v2.9.4/v2.9.22: 计算车头(CAR_FRONT_X)距静态地图前方成簇障碍的最近净空(m)，支持窄前向走廊参数避免侧墙误判。"""
         cells = self._map_occ_cells
         if not cells:
             return float('inf')
@@ -987,14 +994,14 @@ class GmCommNode(Node):
         s = math.sin(yaw)
         half_res = self._map_half_res
         best = float('inf')
-        lo_bx = CAR_FRONT_X - 0.04
+        lo_bx = CAR_FRONT_X + min_bx_offset
         hi_bx = CAR_FRONT_X + REVERSE_MAP_REAR_MAX_CHECK
         for cx, cy in cells:
             dx = cx - mx
             dy = cy - my
             bx = dx * c + dy * s
             by = -dx * s + dy * c
-            if abs(by) <= REVERSE_MAP_REAR_HALF_WIDTH:
+            if abs(by) <= half_width:
                 back_edge_bx = bx - half_res
                 if lo_bx <= back_edge_bx <= hi_bx:
                     clr = max(0.0, back_edge_bx - CAR_FRONT_X)
@@ -1686,6 +1693,9 @@ class GmCommNode(Node):
         self.reverse_align_stall_yaw = None
         self.reverse_align_stall_ticks = 0
         self.reverse_align_boost = 0.0
+        self.reverse_align_stalled = False
+        self.reverse_align_prev_err = None
+        self.reverse_align_pause_ticks = 0
         self.reverse_trim_elapsed = 0.0
         self.reverse_trim_settle_ticks = 0
         self.reverse_trim_active = False
@@ -1925,7 +1935,11 @@ class GmCommNode(Node):
             f_c = self.front_min_clearance
             map_pose = self.get_current_pose()
             map_f_c = (
-                self._calc_map_front_clearance(map_pose[0], map_pose[1], map_pose[2])
+                self._calc_map_front_clearance(
+                    map_pose[0], map_pose[1], map_pose[2],
+                    half_width=UNDOCK_MAP_FRONT_HALF_WIDTH,
+                    min_bx_offset=UNDOCK_MAP_FRONT_BX_OFFSET,
+                )
                 if map_pose is not None else float('inf')
             )
             if f_c < UNDOCK_MIN_FRONT_START or map_f_c < UNDOCK_MIN_MAP_FRONT_START:
@@ -1965,7 +1979,11 @@ class GmCommNode(Node):
             scan_fresh = (time.monotonic() - self.rear_scan_stamp) < 0.5
             map_pose = self.get_current_pose()
             map_f_c = (
-                self._calc_map_front_clearance(map_pose[0], map_pose[1], map_pose[2])
+                self._calc_map_front_clearance(
+                    map_pose[0], map_pose[1], map_pose[2],
+                    half_width=UNDOCK_MAP_FRONT_HALF_WIDTH,
+                    min_bx_offset=UNDOCK_MAP_FRONT_BX_OFFSET,
+                )
                 if map_pose is not None else float('inf')
             )
 
@@ -2450,6 +2468,9 @@ class GmCommNode(Node):
         self.reverse_align_stall_yaw = None
         self.reverse_align_stall_ticks = 0
         self.reverse_align_boost = 0.0
+        self.reverse_align_stalled = False
+        self.reverse_align_prev_err = None
+        self.reverse_align_pause_ticks = 0
         self.reverse_trim_elapsed = 0.0
         self.reverse_trim_settle_ticks = 0
         self.reverse_trim_active = False
@@ -2541,6 +2562,9 @@ class GmCommNode(Node):
         self.reverse_align_stall_yaw = None
         self.reverse_align_stall_ticks = 0
         self.reverse_align_boost = 0.0
+        self.reverse_align_stalled = False
+        self.reverse_align_prev_err = None
+        self.reverse_align_pause_ticks = 0
         self.reverse_trim_elapsed = 0.0
         self.reverse_trim_settle_ticks = 0
         self.reverse_trim_active = False
@@ -2621,6 +2645,9 @@ class GmCommNode(Node):
                 self.reverse_align_stall_yaw = None
                 self.reverse_align_stall_ticks = 0
                 self.reverse_align_boost = 0.0
+                self.reverse_align_stalled = False
+                self.reverse_align_prev_err = None
+                self.reverse_align_pause_ticks = 0
                 if self.reverse_align_elapsed >= 12.0:
                     self.get_logger().warning(
                         f"摆正超时(12s, 残余误差={math.degrees(err):.1f}deg)，按当前朝向进入直线倒车")
@@ -2643,6 +2670,9 @@ class GmCommNode(Node):
                             self.reverse_align_stall_yaw = None
                             self.reverse_align_stall_ticks = 0
                             self.reverse_align_boost = 0.0
+                            self.reverse_align_stalled = False
+                            self.reverse_align_prev_err = None
+                            self.reverse_align_pause_ticks = 0
                             self.reverse_odom_target_yaw = math.atan2(
                                 math.sin(odom[2] + map_yaw_err),
                                 math.cos(odom[2] + map_yaw_err))
@@ -2682,8 +2712,24 @@ class GmCommNode(Node):
                         f"初始中轴横向偏移={self.reverse_lat0:+.3f}m，开始闭环倒车")
             else:
                 self.reverse_align_ok_count = 0
-                # v2.9.21: 自适应破静摩擦角速度抬升（每 0.20s 实测 odom 转角 <0.7° 步进 +0.05，最高 0.52；
-                # 刚破静摩擦缓慢蠕动时保持当前 boost 不跌回静摩擦死区，仅在明显提速(>=2°/步)时温和回落 -0.02，进入 ±2.5° 立即归零停转）
+                # v2.9.22: 主动平滑减速 + 跨零 0.25s 停稳消积分 + 仅真卡滞才温和补推（不做惯性预测断电）
+                # 1) 检测跨零过冲（避开 ±180° 跳变）：先停稳 0.25s 让车体与 STM32 PID 积分清零，彻底杜绝来回拉锯
+                if (self.reverse_align_prev_err is not None and
+                        abs(self.reverse_align_prev_err) < 1.0 and abs(err) < 1.0 and
+                        (self.reverse_align_prev_err * err) < 0.0):
+                    self.reverse_align_pause_ticks = 5
+                    self.reverse_align_stalled = False
+                    self.reverse_align_boost = 0.0
+                    self.reverse_align_stall_yaw = None
+                    self.reverse_align_stall_ticks = 0
+                self.reverse_align_prev_err = err
+                if self.reverse_align_pause_ticks > 0:
+                    self.reverse_align_pause_ticks -= 1
+                    twist.angular.z = 0.0
+                    self.cmd_vel_pub.publish(twist)
+                    return
+
+                # 2) 检测是否真正卡停（连续 0.25s 转角 <0.7°）：转动中绝不强顶 min_w，让 STM32 主动平滑减速
                 if self.reverse_align_stall_yaw is None:
                     self.reverse_align_stall_yaw = odom[2]
                     self.reverse_align_stall_ticks = 0
@@ -2692,19 +2738,29 @@ class GmCommNode(Node):
                         math.sin(odom[2] - self.reverse_align_stall_yaw),
                         math.cos(odom[2] - self.reverse_align_stall_yaw)))
                     if dyaw_prog >= 0.012:
-                        if dyaw_prog >= 0.035 and self.reverse_align_stall_ticks <= 2:
-                            self.reverse_align_boost = max(0.0, self.reverse_align_boost - 0.02)
+                        # 仅当转动较快(>=2.3°/0.1s)或本未卡滞时清零补推回归平滑减速；
+                        # 若刚破高静摩擦缓慢蠕动，则保持温和补推(<=0.38)一次滑入 ±2.5°，避免反复停-启耗时
+                        if (not self.reverse_align_stalled) or (
+                                dyaw_prog >= 0.040 and self.reverse_align_stall_ticks <= 2):
+                            self.reverse_align_stalled = False
+                            self.reverse_align_boost = 0.0
                         self.reverse_align_stall_yaw = odom[2]
                         self.reverse_align_stall_ticks = 0
                     else:
                         self.reverse_align_stall_ticks += 1
-                        if self.reverse_align_stall_ticks >= 4:
-                            self.reverse_align_boost = min(0.24, self.reverse_align_boost + 0.05)
+                        if self.reverse_align_stall_ticks >= 5:
+                            if not self.reverse_align_stalled:
+                                self.reverse_align_stalled = True
+                                self.reverse_align_boost = 0.0
+                            else:
+                                self.reverse_align_boost = min(0.14, self.reverse_align_boost + 0.04)
                             self.reverse_align_stall_ticks = 0
-                raw_w = max(-0.80, min(0.80, 1.5 * err))
-                min_w = min(0.52, 0.28 + self.reverse_align_boost)
-                if abs(raw_w) < min_w:
-                    raw_w = math.copysign(min_w, err)
+
+                raw_w = max(-0.70, min(0.70, 1.2 * err))
+                if self.reverse_align_stalled:
+                    min_w = min(0.38, 0.24 + self.reverse_align_boost)
+                    if abs(raw_w) < min_w:
+                        raw_w = math.copysign(min_w, err)
                 twist.angular.z = raw_w
             self.cmd_vel_pub.publish(twist)
             return
@@ -3222,6 +3278,9 @@ class GmCommNode(Node):
         self.reverse_align_stall_yaw = None
         self.reverse_align_stall_ticks = 0
         self.reverse_align_boost = 0.0
+        self.reverse_align_stalled = False
+        self.reverse_align_prev_err = None
+        self.reverse_align_pause_ticks = 0
         self.reverse_trim_elapsed = 0.0
         self.reverse_trim_settle_ticks = 0
         self.reverse_trim_active = False

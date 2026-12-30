@@ -35,6 +35,7 @@
 import math
 import os
 import queue
+import re
 import subprocess
 import threading
 import time
@@ -175,6 +176,22 @@ ESCAPE_STALL_WINDOW = 1.3        # v2.9.5: 0.9->1.3s 给带车斗起步破静摩
 ESCAPE_STALL_MIN_PROGRESS = 0.010  # v2.9.4: 脱困窗口内最小有效位移 (1.0cm)
 ESCAPE_POST_WAIT_SEC = 0.6       # 脱困停稳后等待 local_costmap(6Hz) 刷新时间 (s)
 
+# v2.9.21: 离开紧贴车位（基站 P / 石桥村 / 青山村）前的安全直出离位参数（先脱出高代价紧区再交 Nav2，杜绝起步 Optimizer fail）
+UNDOCK_DOCK_RADIUS = 0.22         # 距已知车位中心 <=22cm 视为停在紧贴车位内
+UNDOCK_YAW_TOL = 0.61             # 车头朝向与该车位出库方向偏差 <=35° (0.61rad) 才启用直出
+UNDOCK_MIN_GOAL_DIST = 0.35       # 目标点距当前位姿 >35cm 才需要直出离位
+UNDOCK_SENSE_SEC = 0.25           # 直出前采集实时激光帧窗口 (s)
+UNDOCK_MIN_FRONT_START = 0.32     # 允许直出离位的车头最小实时激光净空 (m)
+UNDOCK_MIN_MAP_FRONT_START = 0.25 # 允许直出离位的车头最小静态地图净空 (m)
+UNDOCK_FRONT_STOP_DIST = 0.18     # 直出过程中车头实时激光防撞急停阈值 (m)
+UNDOCK_MAP_FRONT_STOP_DIST = 0.15 # 直出过程中车头静态地图防撞急停阈值 (m)
+UNDOCK_DIST = 0.16                # 安全直出离位目标距离 (16cm)
+UNDOCK_SPEED = 0.12               # 安全直出速度 (m/s)
+UNDOCK_MAX_MOVE_SEC = 2.2         # 直出最大安全时限 (s)
+UNDOCK_STALL_WINDOW = 0.8         # 直出物理堵转判定窗口 (s)
+UNDOCK_STALL_MIN_PROGRESS = 0.012 # 直出窗口内最小有效位移 (1.2cm)
+UNDOCK_POST_WAIT_SEC = 0.25       # 直出停稳后等待速度归零与定位稳定再交 Nav2 (s)
+
 # ========== 异常上报 (状态如实汇报, 不介入底层控制) ==========
 HEALTH_CHECK_PERIOD = 1.0        # 定位健康检查周期 (秒)
 FAULT_CONFIRM_COUNT = 3          # 连续 N 次检查失败才判定故障 (1Hz 下约 3 秒, 抑制瞬时抖动)
@@ -286,6 +303,17 @@ class GmCommNode(Node):
         self.escape_target_dist = 0.0
         self.escape_wz_bias = 0.0
         self.escape_stall_hist = []
+        # v2.9.21: 离开已知车位前的安全直出离位状态
+        self.undocking = False
+        self.undock_timer = None
+        self.undock_phase = 'idle'
+        self.undock_elapsed = 0.0
+        self.undock_scan_count = 0
+        self.undock_odom_start = None
+        self.undock_odom_yaw_start = 0.0
+        self.undock_stall_hist = []
+        self.undock_dock_name = ''
+        self._active_nav_yaw = 0.0
         # 异常上报状态: fault_code=None 表示无故障; 故障期间状态保持"故障",
         # 期望状态暂存于 _desired_status, 待故障恢复后自动生效
         self.fault_code = None
@@ -395,7 +423,7 @@ class GmCommNode(Node):
         self.m07_obstacle_replan_enable = bool(
             self.get_parameter('m07_obstacle_replan_enable').value)
         self.obstacle_replan_shift_m = declare_float_param(
-            self, 'obstacle_replan_shift_m', 0.50)
+            self, 'obstacle_replan_shift_m', 0.45)
         self.obstacle_dist_jump_m = declare_float_param(
             self, 'obstacle_dist_jump_m', 0.45)
         self.obstacle_replan_min_nav_sec = declare_float_param(
@@ -757,8 +785,8 @@ class GmCommNode(Node):
             return (LASER_OFFSET_X, LASER_OFFSET_Y, LASER_OFFSET_YAW)
 
     def _on_scan(self, msg):
-        """仅在倒车入库或失败重试脱困阶段计算实时净空（平时正常行驶直接返回，零 CPU 开销）"""
-        if not (self.reversing or self.escaping):
+        """仅在倒车入库、脱困或直出离位阶段计算实时净空（平时正常行驶直接返回，零 CPU 开销）"""
+        if not (self.reversing or self.escaping or self.undocking):
             return
         tx, ty, tyaw = self._get_laser_to_base_tf(msg.header.frame_id)
         ranges = msg.ranges
@@ -777,7 +805,7 @@ class GmCommNode(Node):
         rl_clearances = []
         rr_clearances = []
         r_min = 0.13
-        r_max = 0.70 if self.escaping else 0.60
+        r_max = 0.70 if (self.escaping or self.undocking) else 0.60
         side_rear_r_min = 0.13 if self.escaping else 0.15
 
         # v2.8.9: 统计每束射线所在连续有效段长度（含首尾环绕），自动识别被双侧盲区夹住的 1~4 束内部细缝漏光鬼影
@@ -873,6 +901,8 @@ class GmCommNode(Node):
             self.rl_min_clearance = _robust_min(rl_clearances)
             self.rr_min_clearance = _robust_min(rr_clearances)
             self.escape_scan_count += 1
+        if self.undocking:
+            self.undock_scan_count += 1
         self.rear_scan_stamp = time.monotonic()
 
     def _on_map(self, msg):
@@ -1256,8 +1286,35 @@ class GmCommNode(Node):
         except Exception as e:
             self.get_logger().warning(f"Nav2 上线监测异常: {e}")
 
+    def _detect_m07_usb_audio(self):
+        """v2.9.21: 动态解析 aplay -l，在 USB 声卡瞬时掉线重枚举后自动回退查找有效 USB Audio 设备。"""
+        try:
+            res = subprocess.run(
+                ['aplay', '-l'],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                timeout=2,
+            )
+            if res.returncode != 0:
+                return None, None
+            out = res.stdout.decode('utf-8', errors='ignore')
+            for line in out.splitlines():
+                m = re.search(
+                    r'card\s+(\d+):\s+([^\s\[]+)\s+\[([^\]]*)\].*device\s+(\d+):',
+                    line,
+                )
+                if not m:
+                    continue
+                card_num, card_id, card_desc, dev_num = m.groups()
+                combined = f"{card_id} {card_desc} {line}".lower()
+                if 'usb' in combined or card_id == self.m07_audio_card:
+                    return card_num, f"plughw:{card_num},{dev_num}"
+        except Exception:
+            pass
+        return None, None
+
     def _play_m07_wav_async(self, filename, label, delay_sec=None, require_idle=True, on_done=None):
-        """在后台线程通过 M07 自带喇叭播报 WAV（到达类播报默认等待停稳并检查空闲）。"""
+        """在后台线程通过 M07 自带喇叭播报 WAV（到达类播报默认等待停稳并检查空闲；失败时自动重检 USB 声卡重试一次）。"""
         if not self.m07_audio_enable:
             if on_done is not None:
                 on_done()
@@ -1270,32 +1327,49 @@ class GmCommNode(Node):
             return
         wait_sec = self.m07_stop_settle_sec if delay_sec is None else float(delay_sec)
 
+        def _run_aplay(card, device, vol):
+            subprocess.run(
+                ['amixer', '-c', str(card), 'sset', 'Speaker', f'{vol}%', 'unmute'],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=2,
+            )
+            return subprocess.run(
+                ['aplay', '-q', '-D', device, wav_path],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                timeout=15,
+            )
+
         def _worker():
             try:
                 if wait_sec > 0:
                     time.sleep(wait_sec)
-                if require_idle and (self.navigating or self.reversing):
+                if require_idle and (self.navigating or self.reversing or self.undocking):
                     self.get_logger().info(f"小车已开始新任务，取消滞后播报: {label}")
                     return
                 with self._audio_lock:
                     vol = max(0, min(100, self.m07_audio_volume))
-                    subprocess.run(
-                        ['amixer', '-c', self.m07_audio_card, 'sset', 'Speaker', f'{vol}%', 'unmute'],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        timeout=2,
-                    )
-                    res = subprocess.run(
-                        ['aplay', '-q', '-D', self.m07_audio_device, wav_path],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.PIPE,
-                        timeout=15,
-                    )
+                    res = _run_aplay(self.m07_audio_card, self.m07_audio_device, vol)
                     if res.returncode == 0:
                         self.get_logger().info(f"M07 语音播报完成: {label}")
+                        return
+                    err = res.stderr.decode('utf-8', errors='ignore').strip()
+                    self.get_logger().warning(
+                        f"M07 语音播报首次失败 ({label}): {err}，0.35s 后重检 USB 声卡重试"
+                    )
+                    time.sleep(0.35)
+                    det_card, det_dev = self._detect_m07_usb_audio()
+                    retry_card = det_card if det_card is not None else self.m07_audio_card
+                    retry_dev = det_dev if det_dev is not None else self.m07_audio_device
+                    res2 = _run_aplay(retry_card, retry_dev, vol)
+                    if res2.returncode == 0:
+                        self.get_logger().info(
+                            f"M07 语音播报重试完成: {label} (device={retry_dev})"
+                        )
                     else:
-                        err = res.stderr.decode('utf-8', errors='ignore').strip()
-                        self.get_logger().error(f"M07 语音播报失败 ({label}): {err}")
+                        err2 = res2.stderr.decode('utf-8', errors='ignore').strip()
+                        self.get_logger().error(f"M07 语音播报失败 ({label}): {err2}")
             except Exception as e:
                 self.get_logger().error(f"M07 语音播报异常 ({label}): {e}")
             finally:
@@ -1351,9 +1425,10 @@ class GmCommNode(Node):
         return max_dev
 
     def _on_global_plan(self, msg):
-        """监听 Nav2 全局路径 /plan，仅在连续确认因路堵死触发的大幅改道时，停车播报并在播完后继续。"""
+        """v2.9.21 (Plan A): 仅由 Nav2 全局规划器 /plan 连续确认此路不通大幅改道时，才停车播报障碍改道语音。"""
         if not (self.m07_audio_enable and self.m07_obstacle_replan_enable and
                 self.navigating and not self.reversing and not self.escaping and
+                not self.undocking and
                 not self._obstacle_pausing and self.active_goal_pose is not None):
             return
         pts, plen = self._sample_path_points(msg.poses)
@@ -1371,6 +1446,10 @@ class GmCommNode(Node):
             self._last_plan_pts = pts
             self._last_plan_len = plen
             self._obstacle_plan_shift_hits = 0
+            self.get_logger().info(
+                f"[/plan监测] 基准全局路线已锁定: 长度={plen:.2f}m, "
+                f"目标=({gx:.2f},{gy:.2f})"
+            )
             return
 
         base_pts = self._baseline_plan_pts
@@ -1379,9 +1458,10 @@ class GmCommNode(Node):
         self._last_plan_pts = pts
         self._last_plan_len = plen
 
-        # v2.9.20: 防抖——必须连续 >=2 次 1Hz 重规划持续确认改道(路径明显增长>=0.45m且中段偏离>=0.50m)，
-        # 过滤经过桥口/障碍边角时单帧闪烁误报
-        if plen > base_len + 0.45 and max_dev >= self.obstacle_replan_shift_m:
+        # v2.9.21 (Plan A): 必须连续 >=2 次 1Hz 全局规划确认真正改道(长度明显增加>=0.45m且中段偏离>=shift_m)；
+        # 仅当路线仍在原走廊正常推进(plen <= base_len + 0.15 且 max_dev < 0.35)时更新基准，
+        # 一旦出现变长或偏移即锁定原基准，彻底修复两步温水煮青蛙拉高基准导致漏报的问题。
+        if plen >= base_len + 0.45 and max_dev >= self.obstacle_replan_shift_m:
             self._obstacle_plan_shift_hits += 1
             self.get_logger().info(
                 f"[/plan监测] 持续改道确认 {self._obstacle_plan_shift_hits}/2: "
@@ -1394,13 +1474,15 @@ class GmCommNode(Node):
                 )
         else:
             self._obstacle_plan_shift_hits = 0
-            self._baseline_plan_pts = pts
-            self._baseline_plan_len = plen
+            if plen <= base_len + 0.15 and max_dev < 0.35:
+                self._baseline_plan_pts = pts
+                self._baseline_plan_len = plen
 
     def _can_trigger_obstacle_announce(self):
-        """判断是否满足障碍重规划语音播报的前置条件（非倒车、过起步缓冲、未重复、过冷却）。"""
+        """判断是否满足障碍重规划语音播报的前置条件（非倒车/脱困/离位、过起步缓冲、未重复、过冷却）。"""
         if not (self.m07_audio_enable and self.m07_obstacle_replan_enable and
                 self.navigating and not self.reversing and not self.escaping and
+                not self.undocking and
                 not self._obstacle_pausing and self.active_goal_pose is not None):
             return False
         now = time.time()
@@ -1413,34 +1495,8 @@ class GmCommNode(Node):
         return True
 
     def _check_obstacle_feedback(self, feedback):
-        """在 check_nav_status 中仅监测持续 >=1.2s 的真正无路可走大绕行，过滤单帧毛刺与>6m飞点。"""
-        if feedback is None:
-            return
-        dist_rem = getattr(feedback, 'distance_remaining', None)
-        # v2.9.20: 过滤 <=0.25m 收尾段以及 >6.0m 的异常规划飞点（如22.10m单帧抖动）
-        if dist_rem is None or dist_rem <= 0.25 or dist_rem > 6.0:
-            return
-
-        if self._nav_min_dist_remaining is None:
-            self._nav_min_dist_remaining = dist_rem
-            self._obstacle_jump_since = None
-        elif dist_rem < self._nav_min_dist_remaining:
-            self._nav_min_dist_remaining = dist_rem
-            self._obstacle_jump_since = None
-        else:
-            jump = dist_rem - self._nav_min_dist_remaining
-            min_jump = max(self.obstacle_dist_jump_m, 0.55)
-            if jump >= min_jump and dist_rem > 0.60:
-                now = time.monotonic()
-                if self._obstacle_jump_since is None:
-                    self._obstacle_jump_since = now
-                elif (now - self._obstacle_jump_since) >= 1.2 and self._can_trigger_obstacle_announce():
-                    self._trigger_obstacle_pause_and_announce(
-                        f"此路不通改道绕行({self._nav_min_dist_remaining:.2f}m->{dist_rem:.2f}m, +{jump:.2f}m)"
-                    )
-                    return
-            else:
-                self._obstacle_jump_since = None
+        """v2.9.21 (Plan A): 禁用 distance_remaining 触发障碍改道语音，完全交由全局规划器 /plan 唯一判定。"""
+        return
 
     def _trigger_obstacle_pause_and_announce(self, reason):
         """合法暂停 Nav2 -> 停稳播报“前方发现障碍，正在重新规划路线” -> 播完切回主线程重发目标。"""
@@ -1615,6 +1671,8 @@ class GmCommNode(Node):
             self.retry_timer.cancel()
         if self.escaping:
             self._stop_escape()
+        if self.undocking:
+            self._stop_undock()
         self.reverse_goal = None
         self.reverse_approach_yaw = None
         self.reverse_pre_goal = None
@@ -1732,9 +1790,35 @@ class GmCommNode(Node):
         goal_pose.pose.orientation.z = math.sin(nav_yaw / 2)
         goal_pose.pose.orientation.w = math.cos(nav_yaw / 2)
         self.active_goal_pose = goal_pose
+        self._active_nav_yaw = nav_yaw
 
-        # 发送导航目标
+        # v2.9.21: 若当前停在紧贴车位（基站 P / 石桥村 / 青山村）且车头朝外，先实时激光自检直出 16cm 再移交 Nav2
+        dock_name = self._should_undock_before_nav(goal_pose)
+        if dock_name is not None:
+            self._start_undock(dock_name)
+            return
+
+        self._dispatch_active_goal()
+
+    def _dispatch_active_goal(self):
+        """v2.9.21: 实际向 Nav2 下发 active_goal_pose 并启动导航监控与 /plan 基准追踪。"""
+        if not self.navigating or self.active_goal_pose is None:
+            return
+        goal_pose = self.active_goal_pose
+        goal_pose.header.stamp = self.get_clock().now().to_msg()
+        # 每次实际启动 Nav2 时重置 /plan 基准与起步缓冲计时
+        self._nav_start_time = time.time()
+        self._last_plan_pts = None
+        self._last_plan_len = 0.0
+        self._baseline_plan_pts = None
+        self._baseline_plan_len = 0.0
+        self._obstacle_plan_shift_hits = 0
+        self._obstacle_jump_since = None
+        self._nav_min_dist_remaining = None
+        self._nav_last_recoveries = 0
+
         self.navigator.goToPose(goal_pose)
+        nav_yaw = getattr(self, '_active_nav_yaw', 0.0)
         if self.reverse_approach_yaw is not None:
             self.get_logger().info(
                 f"已发送导航目标: ({goal_pose.pose.position.x:.2f}, "
@@ -1747,6 +1831,192 @@ class GmCommNode(Node):
 
         # 启动导航状态监控定时器（非阻塞）
         self.start_nav_monitoring()
+
+    def _should_undock_before_nav(self, goal_pose):
+        """v2.9.21: 判断是否停在已知紧贴车位且车头朝外、且目标远离当前车位。"""
+        if goal_pose is None:
+            return None
+        pose_now = self.get_current_pose()
+        if pose_now is None:
+            return None
+        gx = goal_pose.pose.position.x
+        gy = goal_pose.pose.position.y
+        if math.hypot(gx - pose_now[0], gy - pose_now[1]) <= UNDOCK_MIN_GOAL_DIST:
+            return None
+        if self.nav_goal is not None:
+            if math.hypot(self.nav_goal[0] - pose_now[0],
+                          self.nav_goal[1] - pose_now[1]) <= UNDOCK_MIN_GOAL_DIST:
+                return None
+        docks = (
+            ('基站P', POINT_HOME, 0.0),
+            ('石桥村/富强镇', POINT_SHIQIAO, SHIQIAO_APPROACH_YAW),
+            ('青山村', POINT_QINGSHAN, QINGSHAN_APPROACH_YAW),
+        )
+        for dock_name, (dx, dy), out_yaw in docks:
+            if math.hypot(pose_now[0] - dx, pose_now[1] - dy) <= UNDOCK_DOCK_RADIUS:
+                yaw_diff = abs(math.atan2(
+                    math.sin(pose_now[2] - out_yaw),
+                    math.cos(pose_now[2] - out_yaw)))
+                if yaw_diff <= UNDOCK_YAW_TOL:
+                    return dock_name
+        return None
+
+    def _start_undock(self, dock_name):
+        """v2.9.21: 启动非阻塞车位安全直出离位状态机 (sense -> move -> settle -> _dispatch_active_goal)。"""
+        self._stop_undock()
+        self.undocking = True
+        self.undock_dock_name = dock_name
+        self.undock_phase = 'sense'
+        self.undock_elapsed = 0.0
+        self.undock_scan_count = 0
+        self.undock_odom_start = None
+        self.undock_odom_yaw_start = 0.0
+        self.undock_stall_hist = []
+        self.front_min_clearance = float('inf')
+        self.rear_min_clearance = float('inf')
+        self.left_min_clearance = float('inf')
+        self.right_min_clearance = float('inf')
+        self.rear_scan_stamp = 0.0
+        if self.cmd_vel_pub is not None:
+            self.cmd_vel_pub.publish(Twist())
+        self.get_logger().info(
+            f"检测到位于紧贴车位({dock_name})且车头朝外：先执行车头激光自检并安全直出 {UNDOCK_DIST*100:.0f}cm 再移交 Nav2"
+        )
+        self.undock_timer = self.create_timer(0.05, self._undock_control)
+
+    def _stop_undock(self):
+        """v2.9.21: 停止直出离位定时器并下发零速度。"""
+        if self.undock_timer is not None and not self.undock_timer.is_canceled():
+            self.undock_timer.cancel()
+        if self.undocking and self.cmd_vel_pub is not None:
+            self.cmd_vel_pub.publish(Twist())
+        self.undocking = False
+        self.undock_phase = 'idle'
+        self.undock_elapsed = 0.0
+        self.undock_scan_count = 0
+        self.undock_odom_start = None
+        self.undock_odom_yaw_start = 0.0
+        self.undock_stall_hist = []
+        self.undock_dock_name = ''
+
+    def _undock_control(self):
+        """v2.9.21: 20Hz 安全直出离位控制（实时激光+静态地图+物理堵转三重保护）。"""
+        if not self.undocking or not self.navigating or self.active_goal_pose is None:
+            self._stop_undock()
+            return
+
+        self.undock_elapsed += 0.05
+        if self.undock_phase == 'sense':
+            if self.undock_scan_count < 2 and self.undock_elapsed < 0.6:
+                return
+            if self.undock_elapsed < UNDOCK_SENSE_SEC and self.undock_scan_count < 3:
+                return
+            if self.undock_scan_count == 0:
+                self.get_logger().warning("离位自检：未收到实时激光帧，跳过直出直接移交 Nav2")
+                self._stop_undock()
+                self._dispatch_active_goal()
+                return
+            odom = self.get_odom_pose()
+            if odom is None:
+                self.get_logger().warning("离位自检：odom_combined 不可用，跳过直出直接移交 Nav2")
+                self._stop_undock()
+                self._dispatch_active_goal()
+                return
+            f_c = self.front_min_clearance
+            map_pose = self.get_current_pose()
+            map_f_c = (
+                self._calc_map_front_clearance(map_pose[0], map_pose[1], map_pose[2])
+                if map_pose is not None else float('inf')
+            )
+            if f_c < UNDOCK_MIN_FRONT_START or map_f_c < UNDOCK_MIN_MAP_FRONT_START:
+                self.get_logger().info(
+                    f"离位自检：车头净空不足(前={min(f_c,9.99):.2f}m 图前={min(map_f_c,9.99):.2f}m)，"
+                    f"跳过直出直接移交 Nav2"
+                )
+                self._stop_undock()
+                self._dispatch_active_goal()
+                return
+            self.undock_odom_start = odom
+            self.undock_odom_yaw_start = odom[2]
+            self.undock_stall_hist = [(0.0, 0.0)]
+            self.undock_phase = 'move'
+            self.undock_elapsed = 0.0
+            self.get_logger().info(
+                f"离位自检通过({self.undock_dock_name})：开始平稳直出 {UNDOCK_DIST*100:.0f}cm "
+                f"(前={min(f_c,9.99):.2f}m 图前={min(map_f_c,9.99):.2f}m)"
+            )
+            return
+
+        if self.undock_phase == 'move':
+            twist = Twist()
+            odom = self.get_odom_pose()
+            if odom is None or self.undock_odom_start is None:
+                self.cmd_vel_pub.publish(twist)
+                self.undock_phase = 'settle'
+                self.undock_elapsed = 0.0
+                return
+            dx = odom[0] - self.undock_odom_start[0]
+            dy = odom[1] - self.undock_odom_start[1]
+            travelled = max(
+                0.0,
+                dx * math.cos(self.undock_odom_yaw_start) +
+                dy * math.sin(self.undock_odom_yaw_start),
+            )
+            scan_fresh = (time.monotonic() - self.rear_scan_stamp) < 0.5
+            map_pose = self.get_current_pose()
+            map_f_c = (
+                self._calc_map_front_clearance(map_pose[0], map_pose[1], map_pose[2])
+                if map_pose is not None else float('inf')
+            )
+
+            self.undock_stall_hist.append((self.undock_elapsed, travelled))
+            while (len(self.undock_stall_hist) > 2 and
+                   self.undock_elapsed - self.undock_stall_hist[0][0] > UNDOCK_STALL_WINDOW + 0.15):
+                self.undock_stall_hist.pop(0)
+            stall_ref = None
+            for entry in self.undock_stall_hist:
+                if (self.undock_elapsed - entry[0]) >= UNDOCK_STALL_WINDOW:
+                    stall_ref = entry
+
+            stop_reason = None
+            if not scan_fresh:
+                stop_reason = "实时激光帧超时"
+            elif self.front_min_clearance < UNDOCK_FRONT_STOP_DIST:
+                stop_reason = f"车头激光防撞({self.front_min_clearance:.2f}m)"
+            elif map_f_c < UNDOCK_MAP_FRONT_STOP_DIST:
+                stop_reason = f"车头地图防撞({map_f_c:.2f}m)"
+            elif stall_ref is not None and (travelled - stall_ref[1]) < UNDOCK_STALL_MIN_PROGRESS:
+                stop_reason = f"离位物理堵转停机({(travelled - stall_ref[1])*100:.1f}cm)"
+            elif travelled >= UNDOCK_DIST:
+                stop_reason = "达到安全直出位移"
+            elif self.undock_elapsed >= UNDOCK_MAX_MOVE_SEC:
+                stop_reason = "到达离位安全时限"
+
+            if stop_reason is not None:
+                self.cmd_vel_pub.publish(Twist())
+                self.get_logger().info(
+                    f"安全直出停稳（{stop_reason}，实际位移={travelled*100:.1f}cm），"
+                    f"静置 {UNDOCK_POST_WAIT_SEC:.2f}s 后移交 Nav2"
+                )
+                self.undock_phase = 'settle'
+                self.undock_elapsed = 0.0
+                return
+
+            twist.linear.x = UNDOCK_SPEED
+            yaw_err = math.atan2(
+                math.sin(self.undock_odom_yaw_start - odom[2]),
+                math.cos(self.undock_odom_yaw_start - odom[2]),
+            )
+            twist.angular.z = max(-0.15, min(0.15, 0.6 * yaw_err))
+            self.cmd_vel_pub.publish(twist)
+            return
+
+        if self.undock_phase == 'settle':
+            self.cmd_vel_pub.publish(Twist())
+            if self.undock_elapsed >= UNDOCK_POST_WAIT_SEC:
+                self._stop_undock()
+                self._dispatch_active_goal()
+            return
 
     def start_nav_monitoring(self):
         """启动导航状态监控定时器"""
@@ -2024,6 +2294,14 @@ class GmCommNode(Node):
         self.reverse_align_ok_count = 0
         self.reverse_elapsed = 0.0
         self.reverse_align_elapsed = 0.0
+        self._nav_start_time = time.time()
+        self._last_plan_pts = None
+        self._last_plan_len = 0.0
+        self._baseline_plan_pts = None
+        self._baseline_plan_len = 0.0
+        self._obstacle_plan_shift_hits = 0
+        self._obstacle_jump_since = None
+        self.active_goal_pose.header.stamp = self.get_clock().now().to_msg()
         self.get_logger().info(
             f"重新下发导航任务，目标=({self.active_goal_pose.pose.position.x:.2f}, "
             f"{self.active_goal_pose.pose.position.y:.2f})")
@@ -2111,8 +2389,9 @@ class GmCommNode(Node):
                 ay = self.reverse_approach_yaw or 0.0
                 pre_lateral = abs(-dx * math.sin(ay) + dy * math.cos(ay))
                 if self.reverse_goal == POINT_HOME:
-                    # v2.9.17: 硬门禁——即使Nav2报SUCCEEDED，若已偏右(y<+0.005m)靠近传送带也绝不盲目倒车
-                    home_right_unsafe = (pose[1] < 0.005)
+                    # v2.9.17/v2.9.21: 硬门禁——仅在基站预瞄附近(<=0.30m)且偏右(y<+0.005m)靠近传送带时拒倒，
+                    # 避免在富强镇(y=-0.88m)起步失败时误报“靠近传送带”
+                    home_right_unsafe = (pre_distance <= 0.30 and pose[1] < 0.005)
                     pre_ok = (pre_distance <= 0.12 and
                               0.015 <= pose[1] <= 0.095 and
                               pose[0] >= 0.32)
@@ -2403,7 +2682,8 @@ class GmCommNode(Node):
                         f"初始中轴横向偏移={self.reverse_lat0:+.3f}m，开始闭环倒车")
             else:
                 self.reverse_align_ok_count = 0
-                # v2.9.8: 自适应破静摩擦角速度抬升（每 0.25s 实测 odom 转角 <0.7° 步进 +0.04，最高 0.46；一旦转开立刻清零防过冲）
+                # v2.9.21: 自适应破静摩擦角速度抬升（每 0.20s 实测 odom 转角 <0.7° 步进 +0.05，最高 0.52；
+                # 刚破静摩擦缓慢蠕动时保持当前 boost 不跌回静摩擦死区，仅在明显提速(>=2°/步)时温和回落 -0.02，进入 ±2.5° 立即归零停转）
                 if self.reverse_align_stall_yaw is None:
                     self.reverse_align_stall_yaw = odom[2]
                     self.reverse_align_stall_ticks = 0
@@ -2412,16 +2692,17 @@ class GmCommNode(Node):
                         math.sin(odom[2] - self.reverse_align_stall_yaw),
                         math.cos(odom[2] - self.reverse_align_stall_yaw)))
                     if dyaw_prog >= 0.012:
+                        if dyaw_prog >= 0.035 and self.reverse_align_stall_ticks <= 2:
+                            self.reverse_align_boost = max(0.0, self.reverse_align_boost - 0.02)
                         self.reverse_align_stall_yaw = odom[2]
                         self.reverse_align_stall_ticks = 0
-                        self.reverse_align_boost = 0.0
                     else:
                         self.reverse_align_stall_ticks += 1
-                        if self.reverse_align_stall_ticks >= 5:
-                            self.reverse_align_boost = min(0.20, self.reverse_align_boost + 0.04)
+                        if self.reverse_align_stall_ticks >= 4:
+                            self.reverse_align_boost = min(0.24, self.reverse_align_boost + 0.05)
                             self.reverse_align_stall_ticks = 0
                 raw_w = max(-0.80, min(0.80, 1.5 * err))
-                min_w = min(0.46, 0.26 + self.reverse_align_boost)
+                min_w = min(0.52, 0.28 + self.reverse_align_boost)
                 if abs(raw_w) < min_w:
                     raw_w = math.copysign(min_w, err)
                 twist.angular.z = raw_w
@@ -2924,6 +3205,8 @@ class GmCommNode(Node):
             self.retry_timer.cancel()
         if self.escaping:
             self._stop_escape()
+        if self.undocking:
+            self._stop_undock()
         self.active_goal_pose = None
         self.nav_retry_count = 0
         self.reverse_goal = None
@@ -2969,6 +3252,8 @@ class GmCommNode(Node):
                 self.retry_timer.cancel()
             if self.escaping:
                 self._stop_escape()
+            if self.undocking:
+                self._stop_undock()
             if self.reversing:
                 self._stop_reverse()
             self.navigator.cancelTask()
@@ -2979,7 +3264,9 @@ class GmCommNode(Node):
     def destroy_node(self):
         if self.escaping:                                    # 0a. 若正在脱困先停车
             self._stop_escape()
-        if self.reversing:                                   # 0b. 若正在倒车先停车
+        if self.undocking:                                   # 0b. 若正在直出离位先停车
+            self._stop_undock()
+        if self.reversing:                                   # 0c. 若正在倒车先停车
             self._stop_reverse()
         if self.navigating:                                 # 1. 停止位置发布
             self.stop_tf_publishing()

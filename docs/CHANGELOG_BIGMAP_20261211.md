@@ -873,6 +873,23 @@ ssh -t wheeltec@192.168.5.200 "/home/wheeltec/run_gm_logged.sh"
       - 车端前置备份 `backup_param_mini_mec_20261226_v2918.yaml`（`00c78334`）与 `backup_gm_comm_node_20261226_v2919.py`（`e34e69b1`）；`my_app` 编译完成，Docker 静态校验通过（`DOCKER_STATIC_VERIFY_V2920_OK`，`ZERO_ROS_NODES_RUNNING`，已 `sync` 落盘，双黄金备份完好）。
     - **快速回滚至 `v2.9.19`**：
       `cp -a /home/wheeltec/backup_param_mini_mec_20261226_v2918.yaml /home/wheeltec/wheeltec_ros2/src/wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml && cp -a /home/wheeltec/backup_gm_comm_node_20261226_v2919.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && sync`
+  - **2026-12-30 08:59 `v2.9.21` 全局规划唯一触发改道语音（Plan A）+ 根治 12s 摆正静摩擦超时 + 车位安全直出 16cm + 两项小缺陷修复（Tag `v2.9.21-bigmap-global-plan-voice-align-undock`）**：
+    - **前置实车复盘（`2026-12-28` / `2026-12-29` `12:02` & `18:58` 日志）**：
+      - `v2.9.20` 0 误触发单帧语音、富强镇停位 `0.5~1.7 cm`、基站正常停位 `0.7~2.6 cm`，但仍暴露四项可优化点：
+        1. `_check_obstacle_feedback()` 仍依赖 `distance_remaining` 触发改道播报，而 `_on_global_plan()` 的 `else:` 分支会在两步渐进绕行时覆盖抬高 `_baseline_plan_len`（“温水煮青蛙”导致全局规划漏报）；
+        2. `reverse_control()` `align` 阶段每次微动 `>=0.7°` 即把 `reverse_align_boost` 清零回 `0.26 rad/s`（低于带车斗麦轮静摩擦），导致反复启停打满 `12 s` 超时（`12-28 10:44` 与 `12-29 19:03/19:04` 共出现 3 次）；
+        3. 从紧贴车位（基站 P / 富强镇 / 青山村）直接把静止车交由 Nav2 起步时，偶尔在车位高代价区触发起步 `Optimizer fail`；
+        4. 返回基站在富强镇起步失败（`y=-0.88 m`）时 `home_right_unsafe` 误报“靠近传送带”；另偶发 M07 USB 声卡瞬时 `No such device` 导致单次播报丢失。
+    - **本次仅改 [gm_comm_node.py](file:///home/kekeke/桌面/Git-ROS/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py)（新 MD5：`9987d91a01df78c4dc2dd1d0668dd98f`；`param_mini_mec.yaml` `39ecdd79`、`wheeltec_param.yaml` `1e205f4c`、`ekf.yaml` `7530e494` 与现场地地图均零改动）**：
+      1. **Plan A 全局规划唯一触发障碍改道语音**：禁用 `_check_obstacle_feedback()` 触发语音；`_on_global_plan()` 仅在沿原路正常推进（`plen <= base_len + 0.15` 且 `max_dev < 0.35`）时更新基准，路线一旦开始拉长或偏移即锁定原基准，`obstacle_replan_shift_m` 默认 `0.50 → 0.45`，连续 `>=2` 次 1 Hz `/plan` 确认改道（`+0.45 m` 且中段偏离 `>=0.45 m`）才停车播报，并记录首次锁定的基准路线；
+      2. **修复 `12 s` 摆正静摩擦超时**：`align` 阶段起步角速 `0.26 → 0.28`、上限 `0.46 → 0.52`、每 `4 tick (0.20 s)` 步进 `+0.05`；刚破静摩擦缓慢蠕动时保持当前 `boost` 不跌回死区，仅在明显提速（`>=2°/步`）时温和回落 `-0.02`，进入 `±2.5°` 容差立即归零停转；
+      3. **车位安全直出离位 `16 cm`**：离开已知紧贴车位（基站 P / 石桥村·富强镇 / 青山村，`<=0.22 m` 且车头朝向出口 `±35°`、目标距当前 `>0.35 m`）前，先 20 Hz 实时激光自检（`>=0.32 m`）+ 静态地图校验（`>=0.25 m`），畅通时平稳直出 `16 cm @ 0.12 m/s`（全程带 `0.18 m` 激光/`0.15 m` 地图/`0.8 s` 物理堵转停机保护），静置 `0.25 s` 后再移交 Nav2 并重置 `/plan` 基准；若前方受阻则自动跳过直出直接交 Nav2；
+      4. **两项小缺陷修复**：`home_right_unsafe` 限定为 `pre_distance <= 0.30 and pose[1] < 0.005`（保留基站传送带硬防线，消除富强镇误报）；`_play_m07_wav_async()` 失败后 `0.35 s` 动态解析 `aplay -l` 重检 USB Audio 声卡并自动重试一次。
+    - **验证与落盘**：
+      - 离线单测 `test_v2921_suite.py` **7/7 全通**（含高摩擦 `2.50 s` / 低摩擦 `0.85 s` 零过冲摆正验证、两步渐进绕行防漏报验证、直出离位畅通/起步遇障/途中突障三重保护验证、`home_right_unsafe` 边界验证与 USB 声卡重试验证）；
+      - 车端前置备份 `/home/wheeltec/backup_gm_comm_node_20261229_v2920.py`（MD5 `66b25ef714b0f5ae27c7bbd45bb95144`）；`my_app` `--symlink-install` 1.44 s 编译通过，Docker `ros2` 静态校验通过（`DOCKER_STATIC_VERIFY_V2921_OK`，`src`/`build`/导入路径 MD5 全一致为 `9987d91a01df78c4dc2dd1d0668dd98f`，全程零动轮，已 `sync` 落盘，双黄金备份完好）。
+    - **快速回滚至 `v2.9.20`**：
+      `cp -a /home/wheeltec/backup_gm_comm_node_20261229_v2920.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && /home/wheeltec/build_my_app.sh && sync`
 
 ---
 

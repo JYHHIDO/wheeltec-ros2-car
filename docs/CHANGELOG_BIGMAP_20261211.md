@@ -917,6 +917,28 @@ ssh -t wheeltec@192.168.5.200 "/home/wheeltec/run_gm_logged.sh"
       - 车端 `my_app` 1.29 s 编译完成，Docker 静态校验通过（`DOCKER_STATIC_VERIFY_V2923_OK`，三方 MD5 `0eb4e4b6934513266a6dd730ed1457b1`，全程零动轮，已 `sync` 落盘）。
     - **快速回滚至 `v2.9.20`**：
       `cp -a /home/wheeltec/backup_gm_comm_node_20261229_v2920.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && /home/wheeltec/build_my_app.sh && sync`
+  - **2026-12-30 10:58 `v2.9.24` 富强镇 `/map` 自适应车位居中 + 预瞄横偏门禁/脱困前向窄走廊修复 + MPPI `PlannerException` 治本去行驶卡顿（Tag `v2.9.24-bigmap-fuqiang-auto-center-mppi-smooth`）**：
+    - **前置实车复盘（`2026-12-30 10:21~10:38` `v2.9.23` 实测 [gm_20261230_102139.log](file:///home/kekeke/桌面/大图小车/车端日志同步/recommended/gm_20261230_102139.log) & [nav2_20261230_102144.log](file:///home/kekeke/桌面/大图小车/车端日志同步/recommended/nav2_20261230_102144.log)）**：
+      1. `v2.9.23` 主动平滑减速 `align` 实测稳定（前 3 轮 6/6 全在 `5.9~9.5 s` 内收敛至 `±2.3°`，0 次 12s 超时），返航基站 P 误差 `1.1~3.5 cm`，`/plan` 语音 0 误报；
+      2. **富强镇贴边根因**：新图 `db47b839` 扫入摄像头后左侧（`-X`）障碍内沿缩进至 `x = 1.65 m`、右侧障碍内沿在 `x = 2.00 m`，真实可用车位走廊为 `[1.65, 2.00]`（中心 `x ≈ 1.825 m`），而原手点 `x = 1.67~1.69 m` 直接压在左侧障碍边沿；第 4 趟手动点 `(1.80, -0.89)` 实测一次居中到位（`0.8 cm` 误差、返航 0 失败直接驶出）；
+      3. **第 5 趟暴露两项代码缺陷**：① Nav2 距预瞄点 `(1.80, -0.48)` 偏左 `15.9 cm` 时提前报 `SUCCEEDED`，`check_nav_status()` 未拦截 `pre_lateral` 导致斜着倒回 `1.680`；② 返航触发脱困时 `_calc_map_front_clearance()` 使用过宽检测框（`±0.14 m`）将左轮旁侧墙误判为 `前=0.00 m` 锁死前移脱困；
+      4. **行驶“一卡一卡”根因（非 AMCL 同步，AMCL 外推/丢帧均为 0 次）**：车端 Nav2 Humble 源码 `nav2_mppi_controller/src/optimizer.cpp:177` 抛出 `std::runtime_error("Optimizer fail to compute path")`，而 `nav2_controller/src/controller_server.cpp:486` 的 `failure_tolerance: 0.8` 仅捕获 `nav2_core::PlannerException`，导致窄桥单帧 100 ms 激光微抖即在 8 ms 内 0 容错 Abort 踢入行为树 `Wait 1s / BackUp` 顿挫。
+    - **本次改动（仅改 `gm_comm_node.py` 与 `nav2_mppi_controller/src/optimizer.cpp`；`param_mini_mec.yaml` `39ecdd79`、`wheeltec_param.yaml` `1e205f4c`、`ekf.yaml` `7530e494`、`WHEELTEC.pgm` `db47b839` 全部零改动）**：
+      1. **[gm_comm_node.py](file:///home/kekeke/桌面/Git-ROS/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py)（新 MD5：`0105895a73eeaa25699fea3c68d541a5`）**：
+         - **富强镇 `/map` 自适应车位居中（默认开 `enable_fuqiang_auto_center=True`，无写死偏移）**：新增 `_scan_fuqiang_bay_gap()` 与 `_resolve_fuqiang_bay_center_x()`，基于当前 `/map` 成簇障碍动态扫描车身两侧带（受后墙遮挡时自动回退至入口侧壁带 `[-0.92, -0.72]`），双侧有墙自动居中 `(lo+hi)/2`（`db47b839` 实算 `1.825 m`，`Dec15` 实算 `1.700 m`，`Dec26` 实算 `1.725 m`），单侧有墙自动保 `18.6 cm` 安全偏置，并在 `_on_map()` 启动加载时直接打印实测中轴；同步放宽富强镇识别框至 `X∈[1.49, 1.96], Y∈[-1.25, -0.80]` 并接入 `point_name()`；
+         - **村落预瞄横向强门禁**：新增 `VILLAGE_PRE_MAX_LATERAL = 0.06 m`，即便 Nav2 提前报 `SUCCEEDED`，若横偏 `>6 cm` 拒绝斜倒并经 `_retry_navigation(..., skip_escape=True)` 0.3s 刷新重发预瞄目标对准中轴；
+         - **脱困前向静态图窄走廊**：`_escape_control()` 中 `_calc_map_front_clearance()` 改用 `UNDOCK_MAP_FRONT_HALF_WIDTH=0.105 m`、`UNDOCK_MAP_FRONT_BX_OFFSET=+0.02 m`，忽略车侧墙像素同时保留正前实障拦截。
+      2. **[optimizer.cpp](file:///home/kekeke/桌面/Git-ROS/wheeltec_ros2/src/navigation2-humble/nav2_mppi_controller/src/optimizer.cpp)（新 MD5：`c879d2af5abe75cb5b0874b27213db00`，重编 `libmppi_controller.so` 新 MD5：`fa79cb21f9335785fb96595c6409d131`）**：
+         - 引入 `nav2_core/exceptions.hpp`，将 `Optimizer::fallback()` 第 177 行 `throw std::runtime_error(...)` 改为 `throw nav2_core::PlannerException("Optimizer fail to compute path")`（与高版本 Nav2 一致且向下兼容 `std::runtime_error`），使 `controller_server` 的 `failure_tolerance: 0.8` 真正对 MPPI 生效，吸收窄桥单帧微抖不再误停 1 s，真堵死超 `0.8 s` 仍正常触发恢复绕行。
+    - **验证与落盘**：
+      - 离线单测 `test_v2924_suite.py` **8/8 全通** + `test_v2922_suite.py` **8/8 回归全通**；
+      - 车端前置备份：
+        - `/home/wheeltec/backup_gm_comm_node_20261230_v2923.py`（MD5 `0eb4e4b6934513266a6dd730ed1457b1`）
+        - `/home/wheeltec/backup_mppi_optimizer_20261230_orig.cpp`（MD5 `58bbf9964781a64acac7370e7c54e923`）
+        - `/home/wheeltec/backup_libmppi_controller_20261230_orig.so`（MD5 `2a148c6cbe0ef1727760b82889e3ee04`）
+      - 车端 `nav2_mppi_controller`（`-DCMAKE_BUILD_TYPE=Release --symlink-install`, `4m12s`）与 `my_app`（`--symlink-install`, `1.71s`）均零报错编译完成；`nm -C` 确认 `libmppi_controller.so` 导出 `nav2_core::PlannerException` RTTI、`ldd` 零缺失库；Docker `ros2` 静态校验通过（`DOCKER_STATIC_VERIFY_V2924_OK`，实加载车端 `WHEELTEC.pgm` `db47b839` 实算 `X=1.825m (走廊 [1.65,2.00] 宽35.0cm)`，`src`/`build`/导入三方 MD5 全一致为 `0105895a73eeaa25699fea3c68d541a5`，全程零动轮，已 `sync` 落盘，双黄金备份完好）。
+    - **快速回滚至 `v2.9.23`**：
+      `cp -a /home/wheeltec/backup_gm_comm_node_20261230_v2923.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && cp -a /home/wheeltec/backup_mppi_optimizer_20261230_orig.cpp /home/wheeltec/wheeltec_ros2/src/navigation2-humble/nav2_mppi_controller/src/optimizer.cpp && cp -a /home/wheeltec/backup_libmppi_controller_20261230_orig.so /home/wheeltec/wheeltec_ros2/build/nav2_mppi_controller/libmppi_controller.so && /home/wheeltec/build_my_app.sh && sync`
 
 ---
 

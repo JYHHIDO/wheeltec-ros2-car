@@ -25,6 +25,7 @@
 #include <xtensor/xnoalias.hpp>
 
 #include "nav2_costmap_2d/costmap_filters/filter_values.hpp"
+#include "nav2_core/exceptions.hpp"
 
 namespace mppi
 {
@@ -174,7 +175,10 @@ bool Optimizer::fallback(bool fail)
 
   if (++counter > settings_.retry_attempt_limit) {
     counter = 0;
-    throw std::runtime_error("Optimizer fail to compute path");
+    // v2.9.24: Throw nav2_core::PlannerException (upstream Nav2 fix) so controller_server's
+    // failure_tolerance catches transient single-frame narrow-bridge collisions instead of
+    // immediately aborting into 1s Wait / BackUp stop-and-go stutters.
+    throw nav2_core::PlannerException("Optimizer fail to compute path");
   }
 
   return true;

@@ -95,11 +95,22 @@ POINT_SHIQIAO  = (1.63, -1.0)    # 石桥村（控制台 1.83, 2.25 对应的 Na
 POINT_RADIUS = 0.20              # v2.8.4: 任务点判定半径 0.08->0.20m(20cm)，控制台点偏几厘米也能稳定命中村落倒车入库
 
 # M07 语音播报区域配置 (智能车坐标系, 米)
-# 富强镇（GuideMap 底图“小镇”区域: 控制台 X∈[1.72,2.07], Y∈[2.10,2.47] -> 车体 X∈[1.52,1.87], Y∈[-1.22,-0.85]，边缘各放宽 3cm）
+# 富强镇（GuideMap 底图“小镇”区域: 放宽至 X∈[1.49,1.96], Y∈[-1.25,-0.80] 覆盖新图居中车位，避免点偏右丢失倒车识别）
 FUQIANG_X_MIN = 1.49
-FUQIANG_X_MAX = 1.90
+FUQIANG_X_MAX = 1.96
 FUQIANG_Y_MIN = -1.25
-FUQIANG_Y_MAX = -0.82
+FUQIANG_Y_MAX = -0.80
+# v2.9.24: 富强镇车位基于 /map 的自适应横向居中参数与村落预瞄横向门禁（无写死偏移，重扫地图自动跟随居中）
+FUQIANG_BAY_SCAN_X_MIN = 1.35          # 扫描车位左右静态障碍的 X 下界 (m)
+FUQIANG_BAY_SCAN_X_MAX = 2.25          # 扫描车位左右静态障碍的 X 上界 (m)
+FUQIANG_BAY_CORE_X_MIN = 1.55          # 有效车位通道重叠校验 X 下界 (m)
+FUQIANG_BAY_CORE_X_MAX = 1.98          # 有效车位通道重叠校验 X 上界 (m)
+FUQIANG_BAY_MIN_WIDTH = 0.26           # 最小有效停车走廊宽度 (m，车宽 0.232m + 裕量)
+FUQIANG_BAY_MAX_BOTH_WIDTH = 0.65      # 超过该宽视为单侧开放，不盲拉向空地中心
+FUQIANG_BAY_SINGLE_WALL_MARGIN = 0.186 # 单侧障碍安全偏置 (半车宽 0.116 + 7cm 裕量)
+FUQIANG_BAY_CLAMP_X_MIN = 1.54         # 自适应中轴 X 安全下限 (m)
+FUQIANG_BAY_CLAMP_X_MAX = 1.92         # 自适应中轴 X 安全上限 (m)
+VILLAGE_PRE_MAX_LATERAL = 0.06         # 村落预瞄到位最大允许横向偏差 (6cm)，超限拒绝斜倒并重对中轴
 HOME_ANNOUNCE_RADIUS = 0.30
 M07_AUDIO_DEFAULT_DIR = "/home/wheeltec/wheeltec_ros2/src/my_app/audio"
 
@@ -355,6 +366,8 @@ class GmCommNode(Node):
         self.declare_parameter('enable_map_rear_bumper', False)
         # v2.9.23: 车位直出离位默认关闭（基站P直出易受放车偏角推向右侧传送带，直接交 Nav2 实时避障出站更稳）
         self.declare_parameter('enable_dock_undock', False)
+        # v2.9.24: 富强镇车位基于 /map 障碍边界自适应居中（默认开启；重扫地图或挪动摄像头自动重新算中轴）
+        self.declare_parameter('enable_fuqiang_auto_center', True)
 
         # ---- 参数: 地图与坐标映射 ----
         # 坐标规范: 智能车 HOME 点默认为自身坐标系原点 (0,0), 其在控制台地图
@@ -403,6 +416,8 @@ class GmCommNode(Node):
             self.get_parameter('enable_map_rear_bumper').value)
         self.enable_dock_undock = bool(
             self.get_parameter('enable_dock_undock').value)
+        self.enable_fuqiang_auto_center = bool(
+            self.get_parameter('enable_fuqiang_auto_center').value)
         self.home_reverse_pre_offset = declare_float_param(
             self, 'home_reverse_pre_offset', REVERSE_PRE_OFFSET)
         self.home_reverse_pre_y = declare_float_param(
@@ -746,6 +761,8 @@ class GmCommNode(Node):
         for name, (cx, cy) in (('青山村', POINT_QINGSHAN), ('石桥村', POINT_SHIQIAO)):
             if abs(x - cx) <= POINT_RADIUS and abs(y - cy) <= POINT_RADIUS:
                 return name
+        if self._in_fuqiang_zone(x, y):
+            return '石桥村'
         return None
 
     def get_odom_pose(self):
@@ -955,10 +972,92 @@ class GmCommNode(Node):
                     cells.append((ox + (gx + 0.5) * res, oy + (gy + 0.5) * res))
             self._map_occ_cells = cells
             self._map_half_res = 0.5 * res
+            bay_msg = ""
+            bay_info = self._resolve_fuqiang_bay_center_x(POINT_SHIQIAO[0], -0.87)
+            if bay_info is not None:
+                xc, lo, hi, _, _ = bay_info
+                bay_msg = (
+                    f"，富强镇自适应中轴 X={xc:.3f}m "
+                    f"(走廊 [{lo:.2f},{hi:.2f}] 宽{(hi - lo) * 100:.1f}cm)"
+                )
             self.get_logger().info(
-                f"静态地图后防撞缓存已更新: 场地成簇障碍格={len(cells)} (res={res:.3f}m)")
+                f"静态地图后防撞缓存已更新: 场地成簇障碍格={len(cells)} "
+                f"(res={res:.3f}m){bay_msg}")
         except Exception as e:
             self.get_logger().warning(f"解析静态地图 /map 异常: {e}")
+
+    @staticmethod
+    def _scan_fuqiang_bay_gap(cells, half_res, y_lo, y_hi):
+        """扫描指定 Y 深度带内富强镇车位的最大无障碍 X 走廊 (lo, hi)。"""
+        intervals = []
+        for cx, cy in cells:
+            if (cy + half_res) >= y_lo and (cy - half_res) <= y_hi:
+                if ((cx + half_res) >= FUQIANG_BAY_SCAN_X_MIN and
+                        (cx - half_res) <= FUQIANG_BAY_SCAN_X_MAX):
+                    intervals.append((
+                        max(FUQIANG_BAY_SCAN_X_MIN, cx - half_res),
+                        min(FUQIANG_BAY_SCAN_X_MAX, cx + half_res),
+                    ))
+        intervals.sort()
+        merged = []
+        for a, b in intervals:
+            if not merged or a > merged[-1][1] + 1e-6:
+                merged.append([a, b])
+            else:
+                merged[-1][1] = max(merged[-1][1], b)
+        free_gaps = []
+        cur = FUQIANG_BAY_SCAN_X_MIN
+        for a, b in merged:
+            if a > cur + 1e-6:
+                free_gaps.append((cur, a))
+            cur = max(cur, b)
+        if cur < FUQIANG_BAY_SCAN_X_MAX - 1e-6:
+            free_gaps.append((cur, FUQIANG_BAY_SCAN_X_MAX))
+        bay_gaps = []
+        for lo, hi in free_gaps:
+            overlap = min(hi, FUQIANG_BAY_CORE_X_MAX) - max(lo, FUQIANG_BAY_CORE_X_MIN)
+            if overlap >= 0.15 and (hi - lo) >= FUQIANG_BAY_MIN_WIDTH:
+                bay_gaps.append((lo, hi))
+        if not bay_gaps:
+            return None
+        return max(bay_gaps, key=lambda g: min(g[1], 2.05) - max(g[0], 1.45))
+
+    def _resolve_fuqiang_bay_center_x(self, target_x, target_y):
+        """v2.9.24: 基于当前 /map 成簇静态障碍自适应计算富强镇车位居中 X（无写死偏移）。
+
+        返回 (centered_x, gap_lo, gap_hi, has_left_wall, has_right_wall) 或 None。
+        """
+        cells = getattr(self, '_map_occ_cells', None)
+        if not cells:
+            return None
+        half_res = float(getattr(self, '_map_half_res', 0.025))
+        # 优先按目标停车深度对应的车身两侧带扫描（止于 target_y-0.08 避开紧贴车尾的后墙/机械臂底座）
+        y_lo = max(-1.02, target_y - 0.08)
+        y_hi = min(-0.68, target_y + 0.16)
+        gap = self._scan_fuqiang_bay_gap(cells, half_res, y_lo, y_hi)
+        # 若点选过深导致局部深度带被后墙截断，回退到车位入口两侧壁带 [-0.92, -0.72]
+        if gap is None:
+            gap = self._scan_fuqiang_bay_gap(cells, half_res, -0.92, -0.72)
+        if gap is None:
+            return None
+        lo, hi = gap
+        has_left = lo > FUQIANG_BAY_SCAN_X_MIN + 0.01
+        has_right = hi < FUQIANG_BAY_SCAN_X_MAX - 0.01
+        if not has_left and not has_right:
+            return None
+        if has_left and has_right and (hi - lo) <= FUQIANG_BAY_MAX_BOTH_WIDTH:
+            xc = 0.5 * (lo + hi)
+        elif has_left and not has_right:
+            xc = max(target_x, lo + FUQIANG_BAY_SINGLE_WALL_MARGIN)
+        elif has_right and not has_left:
+            xc = min(target_x, hi - FUQIANG_BAY_SINGLE_WALL_MARGIN)
+        else:
+            xc = max(
+                lo + FUQIANG_BAY_SINGLE_WALL_MARGIN,
+                min(hi - FUQIANG_BAY_SINGLE_WALL_MARGIN, target_x),
+            )
+        xc = max(FUQIANG_BAY_CLAMP_X_MIN, min(FUQIANG_BAY_CLAMP_X_MAX, xc))
+        return (xc, lo, hi, has_left, has_right)
 
     def _calc_map_rear_clearance(self, mx, my, yaw, force=False):
         """v2.9.1/v2.9.4: 计算车尾(CAR_REAR_X)距静态地图后方成簇障碍的最近净空(m)。
@@ -1228,8 +1327,11 @@ class GmCommNode(Node):
 
     def _in_fuqiang_zone(self, x, y):
         """判断车体坐标 (x, y) 是否落在富强镇（小镇）区域内。"""
-        return (self.fuqiang_x_min <= x <= self.fuqiang_x_max and
-                self.fuqiang_y_min <= y <= self.fuqiang_y_max)
+        x_min = getattr(self, 'fuqiang_x_min', FUQIANG_X_MIN)
+        x_max = getattr(self, 'fuqiang_x_max', FUQIANG_X_MAX)
+        y_min = getattr(self, 'fuqiang_y_min', FUQIANG_Y_MIN)
+        y_max = getattr(self, 'fuqiang_y_max', FUQIANG_Y_MAX)
+        return (x_min <= x <= x_max and y_min <= y <= y_max)
 
     def _start_nav2_watcher(self):
         """在主执行器线程用 1Hz 定时器异步监听 Nav2 上线/重启（避免跨线程 spin 冲突）。"""
@@ -1747,9 +1849,20 @@ class GmCommNode(Node):
                     f"{goal_pose.pose.position.y:+.2f}) (一段yaw={math.degrees(nav_yaw):.0f}°)，"
                     f"到位后再原地掉头朝前(0°)并直线倒车回基站 P")
         elif self.current_task_name == '石桥村':
-            # 石桥村固定朝向：车头朝 +y（朝外面向主道/青山村方向）
+            # 石桥村(富强镇)固定朝向：车头朝 +y（朝外面向主道/青山村方向）
             yaw = SHIQIAO_APPROACH_YAW
             if self.enable_reverse_parking:
+                if getattr(self, 'enable_fuqiang_auto_center', True):
+                    bay_info = self._resolve_fuqiang_bay_center_x(x, y)
+                    if bay_info is not None:
+                        centered_x, lo, hi, _, _ = bay_info
+                        if abs(centered_x - x) >= 0.005:
+                            self.get_logger().info(
+                                f"富强镇车位自适应居中：/map 测得障碍走廊=[{lo:.2f}, {hi:.2f}] "
+                                f"(宽{(hi - lo) * 100:.1f}cm)，目标 X 由 {x:.2f} -> {centered_x:.3f}m")
+                            x = centered_x
+                            self.nav_goal = (x, y)
+                            goal_pose.pose.position.x = x
                 self.reverse_goal = (x, y)
                 self.reverse_approach_yaw = yaw
                 goal_pose.pose.position.x = x + SHIQIAO_REVERSE_PRE_OFFSET * math.cos(yaw)
@@ -2050,8 +2163,9 @@ class GmCommNode(Node):
         self.nav_monitor_timer = self.create_timer(0.1, self.check_nav_status)
         self.get_logger().info("启动导航状态监控")
 
-    def _retry_navigation(self, reason):
-        """导航失败时保留原目标并重试；v2.8.3 先执行激光保护微退脱困打破贴角死锁，再重发任务。"""
+    def _retry_navigation(self, reason, skip_escape=False):
+        """导航失败时保留原目标并重试；v2.8.3 先执行激光保护微退脱困打破贴角死锁，再重发任务。
+        v2.9.24: skip_escape=True 用于开阔区预瞄横偏超限重对中轴，跳过盲移直接刷新重发。"""
         if (not self.navigating or self.active_goal_pose is None or
                 self.nav_retry_count >= self.nav_max_retries):
             return False
@@ -2067,6 +2181,12 @@ class GmCommNode(Node):
             self.navigator.cancelTask()
         except Exception as e:
             self.get_logger().warning(f"取消失败任务时异常: {e}")
+        if skip_escape:
+            self.get_logger().warning(
+                f"预瞄中轴未对正（{reason}），刷新重发预瞄导航 "
+                f"({self.nav_retry_count}/{self.nav_max_retries})，目标保持不变")
+            self.retry_timer = self.create_timer(0.3, self._do_retry)
+            return True
         self.get_logger().warning(
             f"导航失败（{reason}），启动重试前激光净空自检与微退脱困 "
             f"({self.nav_retry_count}/{self.nav_max_retries})，目标保持不变")
@@ -2154,7 +2274,10 @@ class GmCommNode(Node):
                 self._calc_map_rear_clearance(map_pose[0], map_pose[1], map_pose[2], force=True)
                 if map_pose is not None else float('inf'))
             map_f_c = (
-                self._calc_map_front_clearance(map_pose[0], map_pose[1], map_pose[2])
+                self._calc_map_front_clearance(
+                    map_pose[0], map_pose[1], map_pose[2],
+                    half_width=UNDOCK_MAP_FRONT_HALF_WIDTH,
+                    min_bx_offset=UNDOCK_MAP_FRONT_BX_OFFSET)
                 if map_pose is not None else float('inf'))
             eff_r_c = min(r_c, map_r_c)
             eff_f_c = min(f_c, map_f_c)
@@ -2246,7 +2369,10 @@ class GmCommNode(Node):
                 self._calc_map_rear_clearance(map_pose[0], map_pose[1], map_pose[2], force=True)
                 if (map_pose is not None and self.escape_dir < 0) else float('inf'))
             map_f_c = (
-                self._calc_map_front_clearance(map_pose[0], map_pose[1], map_pose[2])
+                self._calc_map_front_clearance(
+                    map_pose[0], map_pose[1], map_pose[2],
+                    half_width=UNDOCK_MAP_FRONT_HALF_WIDTH,
+                    min_bx_offset=UNDOCK_MAP_FRONT_BX_OFFSET)
                 if (map_pose is not None and self.escape_dir > 0) else float('inf'))
 
             self.escape_stall_hist.append((self.escape_elapsed, travelled))
@@ -2402,7 +2528,9 @@ class GmCommNode(Node):
             pose = self.get_current_pose()
             pre_ok = False
             home_right_unsafe = False
+            village_lat_unsafe = False
             pre_distance = float('inf')
+            pre_lateral = float('inf')
             if pose is not None and self.reverse_pre_goal is not None:
                 gx, gy = self.reverse_pre_goal
                 pre_distance = math.hypot(pose[0] - gx, pose[1] - gy)
@@ -2418,8 +2546,10 @@ class GmCommNode(Node):
                               0.015 <= pose[1] <= 0.095 and
                               pose[0] >= 0.32)
                 else:
-                    pre_ok = pre_distance <= 0.15
-            if (nav_ok or pre_ok) and not home_right_unsafe:
+                    # v2.9.24: 村落预瞄横向强门禁——即使 Nav2 提前报 SUCCEEDED，横偏 >6cm 也拒绝斜倒，先重对中轴
+                    village_lat_unsafe = (pre_lateral > VILLAGE_PRE_MAX_LATERAL)
+                    pre_ok = (pre_distance <= 0.15 and not village_lat_unsafe)
+            if (nav_ok or pre_ok) and not home_right_unsafe and not village_lat_unsafe:
                 if not nav_ok:
                     self.get_logger().warning(
                         f"Nav2 未报成功，但距预瞄点仅 {pre_distance:.3f} m，继续倒车流程")
@@ -2427,12 +2557,19 @@ class GmCommNode(Node):
                     f"已到预瞄点附近（误差 {pre_distance:.3f} m），开始摆正并倒车")
                 self.start_reversing()
             else:
-                fail_reason = (
-                    f"基站预瞄偏右靠近传送带 (y={pose[1]:+.3f}m < +0.005m)，拒绝盲目倒车"
-                    if home_right_unsafe and pose is not None
-                    else f"预瞄点误差 {pre_distance:.3f} m"
-                )
-                if self._retry_navigation(fail_reason):
+                if home_right_unsafe and pose is not None:
+                    fail_reason = (
+                        f"基站预瞄偏右靠近传送带 (y={pose[1]:+.3f}m < +0.005m)，拒绝盲目倒车"
+                    )
+                elif village_lat_unsafe:
+                    fail_reason = (
+                        f"村落预瞄横向偏差过大 ({pre_lateral*100:.1f}cm > "
+                        f"{VILLAGE_PRE_MAX_LATERAL*100:.0f}cm)，拒绝斜倒"
+                    )
+                else:
+                    fail_reason = f"预瞄点误差 {pre_distance:.3f} m"
+                if self._retry_navigation(
+                        fail_reason, skip_escape=(nav_ok and village_lat_unsafe)):
                     return
                 self.get_logger().warning(
                     f"未到达安全预瞄点（{fail_reason}），重试已用尽")

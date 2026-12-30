@@ -108,6 +108,8 @@ FUQIANG_BAY_CORE_X_MAX = 1.98          # 有效车位通道重叠校验 X 上界
 FUQIANG_BAY_MIN_WIDTH = 0.26           # 最小有效停车走廊宽度 (m，车宽 0.232m + 裕量)
 FUQIANG_BAY_MAX_BOTH_WIDTH = 0.65      # 超过该宽视为单侧开放，不盲拉向空地中心
 FUQIANG_BAY_SINGLE_WALL_MARGIN = 0.186 # 单侧障碍安全偏置 (半车宽 0.116 + 7cm 裕量)
+FUQIANG_BAY_MIN_SIDE_SAFE = 0.151      # v2.9.25: 偏置避让机械臂时，另一侧必须保留的最小中心距 (半车宽 0.116 + 3.5cm)
+FUQIANG_BAY_ARM_CLEARANCE_BIAS = -0.020 # v2.9.25: 富强镇自适应中轴相对机械臂(+X侧)额外退让 2.0cm（受两侧安全窗硬限幅）
 FUQIANG_BAY_CLAMP_X_MIN = 1.54         # 自适应中轴 X 安全下限 (m)
 FUQIANG_BAY_CLAMP_X_MAX = 1.92         # 自适应中轴 X 安全上限 (m)
 VILLAGE_PRE_MAX_LATERAL = 0.06         # 村落预瞄到位最大允许横向偏差 (6cm)，超限拒绝斜倒并重对中轴
@@ -418,6 +420,8 @@ class GmCommNode(Node):
             self.get_parameter('enable_dock_undock').value)
         self.enable_fuqiang_auto_center = bool(
             self.get_parameter('enable_fuqiang_auto_center').value)
+        self.fuqiang_bay_x_bias = declare_float_param(
+            self, 'fuqiang_bay_x_bias', FUQIANG_BAY_ARM_CLEARANCE_BIAS)
         self.home_reverse_pre_offset = declare_float_param(
             self, 'home_reverse_pre_offset', REVERSE_PRE_OFFSET)
         self.home_reverse_pre_y = declare_float_param(
@@ -1045,16 +1049,25 @@ class GmCommNode(Node):
         has_right = hi < FUQIANG_BAY_SCAN_X_MAX - 0.01
         if not has_left and not has_right:
             return None
+        bias = float(getattr(self, 'fuqiang_bay_x_bias', FUQIANG_BAY_ARM_CLEARANCE_BIAS))
         if has_left and has_right and (hi - lo) <= FUQIANG_BAY_MAX_BOTH_WIDTH:
-            xc = 0.5 * (lo + hi)
+            mid = 0.5 * (lo + hi)
+            safe_lo = lo + FUQIANG_BAY_MIN_SIDE_SAFE
+            safe_hi = hi - FUQIANG_BAY_MIN_SIDE_SAFE
+            if safe_lo <= safe_hi:
+                xc = max(safe_lo, min(safe_hi, mid + bias))
+            else:
+                xc = mid
         elif has_left and not has_right:
             xc = max(target_x, lo + FUQIANG_BAY_SINGLE_WALL_MARGIN)
         elif has_right and not has_left:
-            xc = min(target_x, hi - FUQIANG_BAY_SINGLE_WALL_MARGIN)
+            arm_extra = max(0.0, -bias)
+            xc = min(target_x, hi - (FUQIANG_BAY_SINGLE_WALL_MARGIN + arm_extra))
         else:
+            arm_extra = max(0.0, -bias)
             xc = max(
                 lo + FUQIANG_BAY_SINGLE_WALL_MARGIN,
-                min(hi - FUQIANG_BAY_SINGLE_WALL_MARGIN, target_x),
+                min(hi - (FUQIANG_BAY_SINGLE_WALL_MARGIN + arm_extra), target_x),
             )
         xc = max(FUQIANG_BAY_CLAMP_X_MIN, min(FUQIANG_BAY_CLAMP_X_MAX, xc))
         return (xc, lo, hi, has_left, has_right)

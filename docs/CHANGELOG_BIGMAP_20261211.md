@@ -939,6 +939,18 @@ ssh -t wheeltec@192.168.5.200 "/home/wheeltec/run_gm_logged.sh"
       - 车端 `nav2_mppi_controller`（`-DCMAKE_BUILD_TYPE=Release --symlink-install`, `4m12s`）与 `my_app`（`--symlink-install`, `1.71s`）均零报错编译完成；`nm -C` 确认 `libmppi_controller.so` 导出 `nav2_core::PlannerException` RTTI、`ldd` 零缺失库；Docker `ros2` 静态校验通过（`DOCKER_STATIC_VERIFY_V2924_OK`，实加载车端 `WHEELTEC.pgm` `db47b839` 实算 `X=1.825m (走廊 [1.65,2.00] 宽35.0cm)`，`src`/`build`/导入三方 MD5 全一致为 `0105895a73eeaa25699fea3c68d541a5`，全程零动轮，已 `sync` 落盘，双黄金备份完好）。
     - **快速回滚至 `v2.9.23`**：
       `cp -a /home/wheeltec/backup_gm_comm_node_20261230_v2923.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && cp -a /home/wheeltec/backup_mppi_optimizer_20261230_orig.cpp /home/wheeltec/wheeltec_ros2/src/navigation2-humble/nav2_mppi_controller/src/optimizer.cpp && cp -a /home/wheeltec/backup_libmppi_controller_20261230_orig.so /home/wheeltec/wheeltec_ros2/build/nav2_mppi_controller/libmppi_controller.so && /home/wheeltec/build_my_app.sh && sync`
+  - **2026-12-30 15:21 `v2.9.25` 富强镇自适应中轴相对机械臂（`+X` 侧）安全退让 `2.0 cm`（Tag `v2.9.25-bigmap-fuqiang-arm-bias`）**：
+    - **前置实车复盘（`2026-12-30 11:00` `v2.9.24` 实测 [gm_20261230_110001.log](file:///home/kekeke/桌面/大图小车/车端日志同步/recommended/gm_20261230_110001.log) & [nav2_20261230_110006.log](file:///home/kekeke/桌面/大图小车/车端日志同步/recommended/nav2_20261230_110006.log)）**：
+      - MPPI `PlannerException` 修复立竿见影：整轮 4 趟 9 次单帧 `Optimizer fail` 100% 由 `failure_tolerance: 0.8` 吸收，`Running wait=0`、`Running backup=0`、`GridBased failed=0`、`Goal failed=0`，4 趟行车全稳在 `15~17 s`；
+      - 富强镇第 2 趟自适应停在 `(1.834, -0.903)`（误差 `1.2 cm`），用户确认需相对右侧（`+X`）机械臂再横向退让 `1~2 cm`（方案 A）。
+    - **本次仅改 [gm_comm_node.py](file:///home/kekeke/桌面/Git-ROS/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py)（新 MD5：`babbcfa5179b075e4855c36d59857fb1`；`optimizer.cpp` `c879d2af`、`param_mini_mec.yaml` `39ecdd79` 与地图均零改动）**：
+      - 新增可配浮点参数 `fuqiang_bay_x_bias`（默认 `FUQIANG_BAY_ARM_CLEARANCE_BIAS = -0.020 m`）与最小单侧护栏 `FUQIANG_BAY_MIN_SIDE_SAFE = 0.151 m`（半车宽 `11.6 cm + 3.5 cm`）；
+      - `_resolve_fuqiang_bay_center_x()` 在双侧有墙走廊 `[lo, hi]` 内按 `clamp(mid + bias, lo + 0.151, hi - 0.151)` 计算中轴（若走廊窄于 `30.2 cm` 则自动退回纯几何中心 `mid`，绝不挤碰左侧摄像头）；当前 `db47b839` 走廊 `[1.65, 2.00]` 下自动算出 **`X = 1.805 m`**（左侧净空 `+3.9 cm`，右侧机械臂净空扩大至 `+7.9 cm`）；仅检测到右侧机械臂墙时同步叠加该额外退让量。
+    - **验证与落盘**：
+      - 离线单测 `test_v2924_suite.py`（已含 `v2.9.25` 偏置、窄走廊限幅与零偏置用例）**8/8 全通** + `test_v2922_suite.py` **8/8 回归全通**；
+      - 车端前置备份 `/home/wheeltec/backup_gm_comm_node_20261230_v2924.py`（MD5 `0105895a73eeaa25699fea3c68d541a5`）；`my_app` 1.58 s 编译完成，Docker 静态校验通过（`DOCKER_STATIC_VERIFY_V2925_OK`，实加载 `WHEELTEC.pgm` `db47b839` 实算 `X=1.805m`，三方 MD5 `babbcfa5179b075e4855c36d59857fb1`，`ZERO_ROS_NODES_RUNNING`，全程零动轮，已 `sync` 落盘，双黄金备份完好）。
+    - **快速回滚至 `v2.9.24`**：
+      `cp -a /home/wheeltec/backup_gm_comm_node_20261230_v2924.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && /home/wheeltec/build_my_app.sh && sync`
 
 ---
 

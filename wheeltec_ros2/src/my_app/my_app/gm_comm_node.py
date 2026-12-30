@@ -353,6 +353,8 @@ class GmCommNode(Node):
         self.declare_parameter('enable_home_reverse_parking', True)
         # v2.9.2: 静态地图虚拟后防撞默认关闭（严格按控制台下发坐标倒到位，保留物理硬堵转/打滑即停防硬推兜底）
         self.declare_parameter('enable_map_rear_bumper', False)
+        # v2.9.23: 车位直出离位默认关闭（基站P直出易受放车偏角推向右侧传送带，直接交 Nav2 实时避障出站更稳）
+        self.declare_parameter('enable_dock_undock', False)
 
         # ---- 参数: 地图与坐标映射 ----
         # 坐标规范: 智能车 HOME 点默认为自身坐标系原点 (0,0), 其在控制台地图
@@ -399,6 +401,8 @@ class GmCommNode(Node):
             self.get_parameter('enable_home_reverse_parking').value)
         self.enable_map_rear_bumper = bool(
             self.get_parameter('enable_map_rear_bumper').value)
+        self.enable_dock_undock = bool(
+            self.get_parameter('enable_dock_undock').value)
         self.home_reverse_pre_offset = declare_float_param(
             self, 'home_reverse_pre_offset', REVERSE_PRE_OFFSET)
         self.home_reverse_pre_y = declare_float_param(
@@ -1843,8 +1847,8 @@ class GmCommNode(Node):
         self.start_nav_monitoring()
 
     def _should_undock_before_nav(self, goal_pose):
-        """v2.9.21: 判断是否停在已知紧贴车位且车头朝外、且目标远离当前车位。"""
-        if goal_pose is None:
+        """v2.9.23: 车位直出默认关闭 (enable_dock_undock=False)，由 Nav2 实时避障直接出站。"""
+        if not getattr(self, 'enable_dock_undock', False) or goal_pose is None:
             return None
         pose_now = self.get_current_pose()
         if pose_now is None:

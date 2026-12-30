@@ -906,6 +906,17 @@ ssh -t wheeltec@192.168.5.200 "/home/wheeltec/run_gm_logged.sh"
       - 车端前置备份 `/home/wheeltec/backup_gm_comm_node_20261230_v2921.py`（MD5 `9987d91a01df78c4dc2dd1d0668dd98f`）；`my_app` 1.66 s 编译完成，Docker `ros2` 静态校验通过（`DOCKER_STATIC_VERIFY_V2922_OK`，`src`/`build`/导入路径 MD5 全一致为 `b7f2ff82706d7110bf9e5c2575a813fc`，全程零动轮，已 `sync` 落盘，双黄金备份完好）。
     - **快速回滚至 `v2.9.21`**：
       `cp -a /home/wheeltec/backup_gm_comm_node_20261230_v2921.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && /home/wheeltec/build_my_app.sh && sync`
+  - **2026-12-30 09:47 `v2.9.23` 默认彻底关闭车位直出 `undock`（保留 Plan A 全局改道语音与 `align` 主动平滑减速）（Tag `v2.9.23-bigmap-disable-undock-keep-smooth-align`）**：
+    - **前置实车复盘（`2026-12-30 09:35` `v2.9.22` 实测 [gm_20261230_093551.log](file:///home/kekeke/桌面/大图小车/车端日志同步/recommended/gm_20261230_093551.log) & [nav2_20261230_093556.log](file:///home/kekeke/桌面/大图小车/车端日志同步/recommended/nav2_20261230_093556.log)）**：
+      - 基站 P 上电放车略微偏右（约 `-15°`）时，`undock` 盲目直出 `16 cm` 把车推到 `(0.19, -0.05)` 贴近右侧传送带局部膨胀区，导致刚移交 Nav2 路径即飙升至 `3.48~5.42 m` 并连续触发 `5× Failed to make progress` 卡在 P 站出口；
+      - 另确认 `09:38:44~09:41:38` 键盘控制无反应系 `09:38:19` 停止 `run_nav2_logged.sh` 时同步关闭了底盘驱动 `wheeltec_robot_node`，非硬件或代码异常。
+    - **本次改动（仅改 [gm_comm_node.py](file:///home/kekeke/桌面/Git-ROS/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py)，新 MD5：`0eb4e4b6934513266a6dd730ed1457b1`；按用户指示未另备份 `v2.9.22`，`v2.9.20`/`v2.9.21` 与双黄金备份均保留完好）**：
+      - 新增参数 `enable_dock_undock` 默认 **`False`**，彻底关闭车位自动直出离位，直接交 Nav2 实时避障出站；完整保留 Plan A 全局规划唯一触发改道语音、`align` 主动平滑减速 + 跨零 `0.25 s` 停稳、`home_right_unsafe` 范围修正与 M07 USB 音频重检重试。
+    - **验证与落盘**：
+      - 离线单测全部通过（3 车位默认均返回 `None` 零直出 + `v2.9.22` 8/8 回归全通）；
+      - 车端 `my_app` 1.29 s 编译完成，Docker 静态校验通过（`DOCKER_STATIC_VERIFY_V2923_OK`，三方 MD5 `0eb4e4b6934513266a6dd730ed1457b1`，全程零动轮，已 `sync` 落盘）。
+    - **快速回滚至 `v2.9.20`**：
+      `cp -a /home/wheeltec/backup_gm_comm_node_20261229_v2920.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && /home/wheeltec/build_my_app.sh && sync`
 
 ---
 

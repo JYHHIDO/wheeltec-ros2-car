@@ -951,6 +951,18 @@ ssh -t wheeltec@192.168.5.200 "/home/wheeltec/run_gm_logged.sh"
       - 车端前置备份 `/home/wheeltec/backup_gm_comm_node_20261230_v2924.py`（MD5 `0105895a73eeaa25699fea3c68d541a5`）；`my_app` 1.58 s 编译完成，Docker 静态校验通过（`DOCKER_STATIC_VERIFY_V2925_OK`，实加载 `WHEELTEC.pgm` `db47b839` 实算 `X=1.805m`，三方 MD5 `babbcfa5179b075e4855c36d59857fb1`，`ZERO_ROS_NODES_RUNNING`，全程零动轮，已 `sync` 落盘，双黄金备份完好）。
     - **快速回滚至 `v2.9.24`**：
       `cp -a /home/wheeltec/backup_gm_comm_node_20261230_v2924.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && /home/wheeltec/build_my_app.sh && sync`
+  - **2026-12-30 15:54 `v2.9.26` 富强镇自适应中轴相对机械臂（`+X` 侧）进一步退让至 `-4.5 cm`（`1.805 → 1.780 m`）（Tag `v2.9.26-bigmap-fuqiang-arm-bias-45mm`）**：
+    - **前置实车复盘（`2026-12-30 15:34~15:46` `v2.9.25` 实测 [gm_20261230_153421.log](file:///home/kekeke/桌面/大图小车/车端日志同步/recommended/gm_20261230_153421.log) & [nav2_20261230_153427.log](file:///home/kekeke/桌面/大图小车/车端日志同步/recommended/nav2_20261230_153427.log)）**：
+      - 主路行驶全程流畅（4 趟长距离往返 `Running backup=0`、`GridBased failed=0`、路上 `Wait=0`，去富强镇仅 `13~14 s`）；
+      - 实时遥测确认陀螺仪健康（`imu_raw_gz = -0.023°/s`），返航微调不动与摆正偏慢主因系电池低电（`/PowerVoltage = 11.38 V` vs 满电 `12.60 V`）；
+      - 富强镇两趟目标 `X = 1.805 m` 实停 `(1.818, -0.914)` / `(1.820, -0.928)`（稳态右偏 `+1.4 cm`），用户反馈需再往摄像头侧（`-X`）靠 `2.5 cm`，基站参数暂不动。
+    - **本次仅改 [gm_comm_node.py](file:///home/kekeke/桌面/Git-ROS/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py)（新 MD5：`f1548b6544488b22bd1e19251b0d3329`；其余代码、参数与地图均零改动）**：
+      - `FUQIANG_BAY_ARM_CLEARANCE_BIAS: -0.020 → -0.045 m`、`FUQIANG_BAY_MIN_SIDE_SAFE: 0.151 → 0.130 m`（相对 5 cm 静态地图栅格边沿仍留 `1.4 cm`、相对实测摄像头边沿留 `~4~6 cm`，右侧机械臂净空扩大至 `+10.4 cm`）；当前 `db47b839` 走廊 `[1.65, 2.00]` 下自动算出 **`X = 1.780 m`**（预期实停 `1.785~1.795 m`）。
+    - **验证与落盘**：
+      - 离线单测 `test_v2924_suite.py` **8/8 全通** + `test_v2922_suite.py` **8/8 回归全通**；
+      - 车端前置备份 `/home/wheeltec/backup_gm_comm_node_20261230_v2925.py`（MD5 `babbcfa5179b075e4855c36d59857fb1`）；`my_app` 1.85 s 编译完成，Docker 静态校验通过（`DOCKER_STATIC_VERIFY_V2926_OK`，实加载 `WHEELTEC.pgm` `db47b839` 实算 `X=1.780m`，三方 MD5 `f1548b6544488b22bd1e19251b0d3329`，`ZERO_ROS_NODES_RUNNING`，全程零动轮，已 `sync` 落盘，双黄金备份完好）。
+    - **快速回滚至 `v2.9.25`**：
+      `cp -a /home/wheeltec/backup_gm_comm_node_20261230_v2925.py /home/wheeltec/wheeltec_ros2/src/my_app/my_app/gm_comm_node.py && /home/wheeltec/build_my_app.sh && sync`
 
 ---
 
